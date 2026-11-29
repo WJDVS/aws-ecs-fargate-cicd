@@ -1,0 +1,19 @@
+{
+  "name": "ecs-fargate-cicd-backend",
+  "version": "1.0.0",
+  "description": "API for aws-ecs-fargate-cicd: returns SUCCESS plus a GUID",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "cors": "2.8.6",
+    "express": "5.3.0"
+  }
+}

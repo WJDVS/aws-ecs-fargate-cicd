@@ -1,0 +1,37 @@
+# ---- Dependencies (rebuilt with npm install / npm ci) ----
+node_modules/
+
+# ---- Build output (rebuilt with npm run build) ----
+frontend/dist/
+
+# ---- Secrets and environment files: never commit ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---- Terraform ----
+# Provider downloads (large, rebuilt by terraform init)
+.terraform/
+# State files contain full details of real infrastructure
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+# NOTE: .terraform.lock.hcl IS committed (it pins provider versions)
+# NOTE: terraform.tfvars IS committed in this project; it must never hold secrets
+
+# ---- Logs ----
+pm-debug.log*
+*.log
+
+# ---- OS and editor files ----
+.DS_Store
+Thumbs.db
+.vscode/
