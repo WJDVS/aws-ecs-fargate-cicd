@@ -63,11 +63,32 @@ Each phase builds on the one before it. Documentation is added as the project pr
 
 ### Run locally
 
+The backend is tested on its own first, then the frontend is connected to it. If something breaks, this order shows which half is at fault.
+
+#### 1. Start the backend and test the API
+
 ```bash
 # Terminal 1 – backend
-cd backend && npm install && npm start      # http://localhost:8080/api/guid
+cd backend && npm install && npm start      # prints: Backend listening on port 8080
+```
 
-# Terminal 2 – frontend
+```bash
+# Terminal 2 – test every route
+curl -s http://localhost:8080/api/guid | jq                  # SUCCESS + a new GUID each call
+curl -s http://localhost:8080/api/health | jq                # {"status":"ok"}
+curl -s -i -H "Origin: http://localhost:3000" \
+  http://localhost:8080/api/guid | grep -i access-control    # CORS header allows the frontend
+curl -s http://localhost:8080/does-not-exist | jq            # JSON 404
+```
+
+Each request also appears in Terminal 1 as one JSON log line with its path, status code and response time.
+
+![Phase 1 – API tested with curl](docs/screenshots/phase-01-local-setup/phase-01-step-6-curl-api.png)
+
+#### 2. Start the frontend
+
+```bash
+# Terminal 2 – frontend (leave the backend running in Terminal 1)
 cd frontend && npm install && npm run dev   # http://localhost:3000
 ```
 
