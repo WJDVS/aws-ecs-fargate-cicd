@@ -8,6 +8,8 @@ When the frontend reaches the backend, the page shows **SUCCESS** plus a GUID. T
 
 ## Architecture
 
+> **Status:** this is the target architecture. It is being built phase by phase; see [Phases](#phases) for what is complete.
+
 ![Architecture](docs/architecture/architecture-diagram.png)
 
 - **App:** React frontend (nginx, port 80) and Node.js API (port 8080) running as ECS Fargate services behind one Application Load Balancer (`/` → frontend, `/api/*` → backend).
@@ -31,20 +33,38 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 8 | Documentation & Submission | — |
 | 9 | Bonus: GitOps with GitHub Actions | — |
 
+## Repository structure
+
+```text
+aws-ecs-fargate-cicd/
+├── backend/          # Node.js + Express API (port 8080)
+├── frontend/         # React + Vite app (dev server on port 3000)
+├── terraform/        # AWS infrastructure as code (Phase 3)
+├── loadtest/         # siege load-test commands (Phase 7)
+├── docs/
+│   ├── architecture/ # architecture diagram
+│   └── screenshots/  # evidence for each phase
+├── .gitignore        # keeps secrets, state files and build output out of Git
+├── .gitattributes    # enforces LF line endings on every machine
+└── README.md
+```
+
 ---
 
 ## Phase 1 – Local Setup & Application Validation
 
 **Goal:** run the two-tier app locally and confirm the frontend reaches the backend, before any containers or cloud resources are involved.
 
-### Tooling (WSL2 Ubuntu 26.04 on Windows 11)
+### Prerequisites (WSL2 Ubuntu 26.04 on Windows 11)
 
-| Tool | Version |
-|---|---|
-| Node.js (via nvm 0.41.0) | 24 LTS |
-| Docker / Compose | 29.x / v5.x |
-| Terraform | 1.16+ |
-| AWS CLI | v2 (IAM user, us-east-1; never root) |
+| Tool | Version | Used in |
+|---|---|---|
+| Git | 2.x | All phases |
+| Node.js (via nvm 0.41.0) | 24 LTS | Phase 1 onward |
+| jq | 1.x | API testing |
+| Docker / Compose | 29.x / v5.x | Phase 2 onward |
+| Terraform | 1.16+ | Phase 3 onward |
+| AWS CLI | v2 (IAM user, us-east-1; never root) | Phase 3 onward |
 
 ### Application
 
@@ -65,7 +85,14 @@ Each phase builds on the one before it. Documentation is added as the project pr
 
 The backend is tested on its own first, then the frontend is connected to it. If something breaks, this order shows which half is at fault.
 
-#### 1. Start the backend and test the API
+#### 1. Clone the repository
+
+```bash
+git clone git@github.com:WJDVS/aws-ecs-fargate-cicd.git
+cd aws-ecs-fargate-cicd
+```
+
+#### 2. Start the backend and test the API
 
 ```bash
 # Terminal 1 – backend
@@ -73,7 +100,7 @@ cd backend && npm install && npm start      # prints: Backend listening on port 
 ```
 
 ```bash
-# Terminal 2 – test every route
+# Terminal 2 – test every route (from the repository root)
 curl -s http://localhost:8080/api/guid | jq                  # SUCCESS + a new GUID each call
 curl -s http://localhost:8080/api/health | jq                # {"status":"ok"}
 curl -s -i -H "Origin: http://localhost:3000" \
@@ -85,7 +112,7 @@ Each request also appears in Terminal 1 as one JSON log line with its path, stat
 
 ![Phase 1 – API tested with curl](docs/screenshots/phase-01-local-setup/phase-01-step-6-curl-api.png)
 
-#### 2. Start the frontend
+#### 3. Start the frontend
 
 ```bash
 # Terminal 2 – frontend (leave the backend running in Terminal 1)
@@ -95,3 +122,13 @@ cd frontend && npm install && npm run dev   # http://localhost:3000
 Expected: the page at `http://localhost:3000` shows **SUCCESS** and a GUID. Each click on **Get a new GUID** returns a new one.
 
 ![Phase 1 – SUCCESS + GUID](docs/screenshots/phase-01-local-setup/phase-01-step-8-success-guid.png)
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `npm` worked in WSL but `node` was "not found" | WSL adds Windows folders to the Linux `PATH`, so the Windows copy of npm was answering | Installed Node 24 inside Linux with nvm, which puts its own `bin` folder first in `PATH` |
+| Blank page, then "Could not reach the backend – Failed to fetch" | The export line in `config.js` was lost while pasting; then the backend process had stopped | Restored the export; tested each link separately (`ss -ltnp`, opening the API URL directly) and restarted the backend in its own terminal |
+| Git warned "CRLF will be replaced by LF" | VS Code on Windows saved files with Windows line endings, which break scripts inside Linux containers | Converted files with `dos2unix`, set VS Code to save LF, and added `.gitattributes` so every machine uses LF |
+
+---
