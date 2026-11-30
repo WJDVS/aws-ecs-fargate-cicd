@@ -1,0 +1,50 @@
+# aws-ecs-fargate-cicd: run both containers locally the way AWS will.
+#   http://localhost:3000/        -> frontend (nginx, port 80 in the container)
+#   http://localhost:3000/api/... -> nginx forwards to backend:8080
+# Start:  docker compose up --build
+# Stop:   docker compose down
+
+name: ecs-fargate-cicd
+
+services:
+  backend:
+    build:
+      context: ./backend
+    image: ecs-fargate-cicd-backend:local
+    container_name: ecs-fargate-cicd-backend
+    environment:
+      PORT: "8080"
+    # Reachable only by other containers on this network, not from your
+    # browser: like the tasks security group that only allows the ALB.
+    expose:
+      - "8080"
+    healthcheck:
+      # 127.0.0.1, not localhost: Alpine may resolve localhost to IPv6 (::1),
+      # but the server listens on IPv4 0.0.0.0.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    image: ecs-fargate-cicd-frontend:local
+    container_name: ecs-fargate-cicd-frontend
+    ports:
+      - "3000:80"   # your browser's localhost:3000 -> nginx port 80
+    volumes:
+      # Local-only /api proxy (stand-in for the ALB). Read-only mount.
+      - ./frontend/nginx-local-api.conf:/etc/nginx/api-proxy.d/local-api.conf:ro
+    depends_on:
+      backend:
+        condition: service_healthy   # start nginx only after the API is healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped

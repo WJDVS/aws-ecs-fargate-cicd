@@ -1,0 +1,33 @@
+# aws-ecs-fargate-cicd backend image
+# Node.js 24 LTS on Alpine Linux (small). Pinned to an exact version so every
+# build (laptop, Jenkins, GitHub Actions) starts from the same base.
+FROM node:24.22.3-alpine
+
+# Production mode: some libraries skip dev-only behaviour when this is set.
+ENV NODE_ENV=production
+
+# All following commands run inside /app in the image.
+WORKDIR /app
+
+# 1) Copy only the dependency files first. Docker caches each step (layer);
+#    as long as these two files do not change, the npm ci layer is reused and
+#    rebuilds after a code change take seconds.
+COPY package.json package-lock.json ./
+
+# 2) Install exact versions from package-lock.json, without dev dependencies,
+#    then delete npm's download cache to keep the image small.
+RUN npm ci --omit=dev && npm cache clean --force
+
+# 3) Copy the application code last (it changes most often).
+COPY server.js ./
+
+# 4) Run as the unprivileged "node" user that the official image provides,
+#    not as root.
+USER node
+
+# Documentation: the app listens on 8080 (matches the ECS task definition).
+EXPOSE 8080
+
+# Exec form (JSON array): node runs as process 1 and receives SIGTERM
+# directly from "docker stop" and from ECS, so graceful shutdown works.
+CMD ["node", "server.js"]

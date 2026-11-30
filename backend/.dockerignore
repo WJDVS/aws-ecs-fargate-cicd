@@ -1,0 +1,13 @@
+# Files Docker must NOT copy into the backend image.
+# Dependencies are installed fresh inside the image with "npm ci".
+node_modules
+npm-debug.log*
+*.log
+
+# Secrets and local environment files never go into an image
+.env
+.env.*
+
+# Not needed inside the image
+Dockerfile
+.dockerignore

@@ -1,0 +1,18 @@
+# Files Docker must NOT copy into the frontend build.
+# Dependencies are installed fresh inside the image with "npm ci".
+node_modules
+dist
+npm-debug.log*
+*.log
+
+# Secrets and local environment files never go into an image
+.env
+.env.*
+
+# LOCAL-ONLY nginx config for docker compose. It must never be baked into the
+# image: in AWS the ALB routes /api, not nginx.
+nginx-local-api.conf
+
+# Not needed inside the image
+Dockerfile
+.dockerignore
