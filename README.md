@@ -145,7 +145,7 @@ Expected: the page at `http://localhost:3000` shows **SUCCESS** and a GUID. Each
 | Image | Base | Port | Highlights |
 |---|---|---|---|
 | `ecs-fargate-cicd-backend` | `node:24.22.3-alpine` | 8080 | `npm ci --omit=dev` from the lock file, cache-friendly layer order, runs as non-root `node` user, exec-form `CMD` so SIGTERM reaches Node |
-| `ecs-fargate-cicd-frontend` | `node:24.22.3-alpine` → `nginx:1.30.6-alpine` | 80 | Multi-stage build (only `dist/` is shipped), SPA fallback, immutable caching for hashed assets, `no-cache` for `index.html` |
+| `ecs-fargate-cicd-frontend` | `node:24.22.3-alpine` → `nginx:1.30.7-alpine` | 80 | Multi-stage build (only `dist/` is shipped), SPA fallback, immutable caching for hashed assets, `no-cache` for `index.html` |
 
 Base images are pinned to exact versions so every build (laptop, Jenkins, GitHub Actions) starts from the same foundation.
 
