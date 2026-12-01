@@ -203,3 +203,5 @@ Browser DevTools confirm the page calls `http://localhost:3000/api/guid` (same o
 | `docker build` failed: `open Dockerfile: no such file or directory` | The frontend Dockerfile and `nginx.conf` were created with a relative path (`code frontend/Dockerfile`) while inside `backend/`, so they landed in `backend/frontend/` | Found them with `find`, moved them with absolute paths (`mv`), removed the stray folder with `rmdir`, and now create files from the repo root |
 
 ---
+
+> **Since Phase 3:** the unused CORS middleware was removed and the `X-Powered-By` header disabled, because every environment now calls the API on the same origin. The Phase 1 screenshots show the earlier behaviour.
