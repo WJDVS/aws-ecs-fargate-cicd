@@ -25,7 +25,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 |---|---|---|
 | 1 | Local Setup & Application Validation | ✅ Complete |
 | 2 | Containerization & Local Testing | ✅ Complete |
-| 3 | Infrastructure Provisioning (Terraform) | ⏳ Next |
+| 3 | Infrastructure Provisioning (Terraform) | 🔄 Part A complete |
 | 4 | Jenkins Master Setup | — |
 | 5 | Create & Push Jenkinsfile | — |
 | 6 | Deploy & Validate | — |
@@ -39,7 +39,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 aws-ecs-fargate-cicd/
 ├── backend/              # Node.js + Express API (port 8080) + Dockerfile
 ├── frontend/             # React + Vite app, multi-stage Dockerfile, nginx config
-├── terraform/            # AWS infrastructure as code (Phase 3)
+├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM (ALB/ECS next)
 ├── loadtest/             # siege load-test commands (Phase 7)
 ├── docs/
 │   ├── architecture/     # architecture diagram
@@ -104,8 +104,6 @@ cd backend && npm install && npm start      # prints: Backend listening on port 
 # Terminal 2 – test every route (from the repository root)
 curl -s http://localhost:8080/api/guid | jq                  # SUCCESS + a new GUID each call
 curl -s http://localhost:8080/api/health | jq                # {"status":"ok"}
-curl -s -i -H "Origin: http://localhost:3000" \
-  http://localhost:8080/api/guid | grep -i access-control    # CORS header allows the frontend
 curl -s http://localhost:8080/does-not-exist | jq            # JSON 404
 ```
 
@@ -125,6 +123,8 @@ Expected: the page at `http://localhost:3000` shows **SUCCESS** and a GUID. Each
 ![Phase 1 – SUCCESS + GUID](docs/screenshots/phase-01-local-setup/phase-01-step-8-success-guid.png)
 
 > **Since Phase 2:** the frontend calls the API with a relative URL (`/api/guid`), and the Vite dev server forwards `/api` to `localhost:8080`. These local-development commands work unchanged.
+
+> **Since Phase 3:** the unused CORS middleware was removed and the `X-Powered-By` header disabled, because every environment now calls the API on the same origin. The Phase 1 screenshots show the earlier behaviour.
 
 ### Problems I solved
 
@@ -147,7 +147,7 @@ Expected: the page at `http://localhost:3000` shows **SUCCESS** and a GUID. Each
 | `ecs-fargate-cicd-backend` | `node:24.22.3-alpine` | 8080 | `npm ci --omit=dev` from the lock file, cache-friendly layer order, runs as non-root `node` user, exec-form `CMD` so SIGTERM reaches Node |
 | `ecs-fargate-cicd-frontend` | `node:24.22.3-alpine` → `nginx:1.30.7-alpine` | 80 | Multi-stage build (only `dist/` is shipped), SPA fallback, immutable caching for hashed assets, `no-cache` for `index.html` |
 
-Base images are pinned to exact versions so every build (laptop, Jenkins, GitHub Actions) starts from the same foundation.
+Base images are pinned to exact versions so every build (laptop, Jenkins, GitHub Actions) starts from the same foundation. (Phase 2 used `nginx:1.30.6-alpine`; Phase 3 moved to `1.30.7` after ECR scanning found CVEs. The size measurements below were taken in Phase 2.)
 
 The multi-stage build cut the frontend image from **344 MB** (build stage: Node, source and `node_modules`) to **93 MB** (nginx and static files only), about **73% smaller**. Smaller images push to ECR faster and start faster on Fargate when Auto Scaling adds tasks.
 
@@ -192,7 +192,7 @@ The API is reached through nginx on port 3000, never directly on 8080:
 
 ![Phase 2 – API reached through nginx](docs/screenshots/phase-02-docker/phase-02-step-7-api-through-nginx.png)
 
-Browser DevTools confirm the page calls `http://localhost:3000/api/guid` (same origin, no CORS). The response headers `Server: nginx` and `X-Powered-By: Express` show the request passed through nginx and was answered by the backend:
+Browser DevTools confirm the page calls `http://localhost:3000/api/guid` (same origin, no CORS). The response headers `Server: nginx` and `X-Powered-By: Express` show the request passed through nginx and was answered by the backend. (In Phase 3 the backend stopped sending `X-Powered-By` as a hardening step.)
 
 ![Phase 2 – same-origin API call in DevTools](docs/screenshots/phase-02-docker/phase-02-step-7-devtools-same-origin.png)
 
@@ -204,4 +204,132 @@ Browser DevTools confirm the page calls `http://localhost:3000/api/guid` (same o
 
 ---
 
-> **Since Phase 3:** the unused CORS middleware was removed and the `X-Powered-By` header disabled, because every environment now calls the API on the same origin. The Phase 1 screenshots show the earlier behaviour.
+## Phase 3 – Infrastructure Provisioning (Terraform)
+
+**Goal:** build the AWS environment entirely from code, then run the Phase 2 images on ECS Fargate behind an Application Load Balancer.
+
+Phase 3 is split into two parts:
+- **Part A – Foundations (complete):** state backend, network, firewalls, image repositories and IAM. Nothing in Part A is billed by the hour.
+- **Part B – Run the app:** load balancer, logs, ECS cluster and services, Auto Scaling. Billed by the hour and torn down after each session.
+
+### Part A – Foundations
+
+#### Pre-flight: backend hardening
+
+Before any image reached AWS, the backend was hardened:
+- removed the `cors` dependency and middleware, which no longer did anything because every environment calls the API on the same origin;
+- disabled the `X-Powered-By: Express` header, so responses no longer advertise the framework.
+
+Verified through Docker Compose: both containers healthy, SUCCESS + GUID, and neither header present.
+
+#### Terraform state
+
+Terraform's state (its record of everything it has built) is stored remotely in an S3 bucket, `ecs-fargate-cicd-tfstate-<account-id>`:
+
+- created **once with the AWS CLI, outside the Terraform stack**, so `terraform destroy` can never delete it;
+- **versioned** (any earlier state can be restored), **encrypted** (AES-256) and **blocked from public access**;
+- tagged `Project`, `Environment`, `Owner` and `ManagedBy=manual`;
+- locked during every run with Terraform's **native S3 lock file** (`use_lockfile = true`, Terraform ≥ 1.10, no DynamoDB table needed).
+
+The bucket name contains the AWS account ID, so it is not committed. It lives in a git-ignored `terraform/backend.hcl`, and `terraform/backend.hcl.example` shows the format:
+
+```bash
+cd terraform
+cp backend.hcl.example backend.hcl        # put your account ID in it
+terraform init -backend-config=backend.hcl
+```
+
+![Phase 3 – terraform init with the S3 backend](docs/screenshots/phase-03-terraform/phase-03-step-1-terraform-init.png)
+
+#### Terraform files (Part A)
+
+| File | Defines | Why |
+|---|---|---|
+| `providers.tf` | Terraform ≥ 1.10, AWS provider `~> 6.53` (locked at 6.74.0 in `.terraform.lock.hcl`), S3 backend with locking, default tags | Remote, versioned, locked state; every resource tagged `Project` / `Environment` / `Owner` / `ManagedBy` automatically |
+| `variables.tf` / `terraform.tfvars` | Inputs and their values (region, names, CIDR ranges, subnets) | One place for settings; no secrets committed |
+| `vpc.tf` | VPC `10.0.0.0/16`, public subnets in us-east-1a and us-east-1b, Internet Gateway, route table | Two Availability Zones (required by the ALB); **no NAT Gateway**, to avoid an hourly charge |
+| `security-groups.tf` | `alb-sg` (HTTP from the internet; out only to the tasks), `tasks-sg` (80/8080 **only from the ALB**; out only on 443) | The load balancer is the only way in; least-privilege rules in both directions |
+| `ecr.tf` | `ecs-fargate-cicd-frontend` and `ecs-fargate-cicd-backend` repositories | Immutable tags, scan on push, encryption, lifecycle policy keeping the last 10 images |
+| `iam.tf` | `ecs-fargate-cicd-task-execution-role` with `AmazonECSTaskExecutionRolePolicy` | Lets ECS pull images and write logs; trust limited to `ecs-tasks.amazonaws.com` **and my own account** (`aws:SourceAccount`); no task role, because the app calls no AWS APIs |
+| `outputs.tf` | VPC, subnet, security group, ECR and role identifiers | Values for Part B and the Jenkins pipeline |
+
+#### Seeding ECR with SHA-tagged images
+
+ECS services pull their image the moment they are created, so the repositories were created first with a targeted apply, then both images were built from a clean commit, tagged with the **short Git SHA** and pushed:
+
+```bash
+terraform apply -target='aws_ecr_repository.app' -target='aws_ecr_lifecycle_policy.app'
+
+GIT_SHA=$(git rev-parse --short HEAD)
+REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com"
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$REGISTRY"
+
+docker build --pull --platform linux/amd64 --provenance=false --sbom=false \
+  -t "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA" ./backend
+docker push "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA"      # same for the frontend
+```
+
+- `--platform linux/amd64` matches Fargate's default CPU architecture.
+- `--provenance=false --sbom=false` makes each tag a single plain image, so ECR's free basic scanning can scan it (see "Problems I solved").
+
+Both repositories hold exactly one image, tagged `3b09e6e` (compressed sizes: backend 67.0 MB, frontend 30.5 MB):
+
+![Phase 3 – SHA-tagged images in ECR](docs/screenshots/phase-03-terraform/phase-03-step-5-ecr-images.png)
+
+#### Vulnerability scanning and remediation
+
+ECR scanned every pushed image. The first images (`b2fb9b5`) had **29 critical/high findings**, all in base-image packages: nginx 1.30.6, plus openssl, zlib, libxml2 and libxslt in Alpine. The fix:
+
+- upgraded the frontend to **`nginx:1.30.7-alpine`**, the stable security release;
+- added `RUN apk upgrade --no-cache` to the runtime stage of both images, installing the latest Alpine security patches.
+
+The rebuilt images (`3b09e6e`) have **0 critical/high findings**. The images grew by a few MB for the patched packages.
+
+ECR scan results before (`b2fb9b5`) and after (`3b09e6e`) the fix. The backend's empty result means no findings; the frontend's single MEDIUM is the accepted risk below.
+
+![Phase 3 – ECR scan before and after remediation](docs/screenshots/phase-03-terraform/phase-03-step-5-ecr-scan-before-after.png)
+
+**Accepted risk:** CVE-2026-132779 (MEDIUM) in nginx 1.30.7. No fixed stable release was available at scan time (2026-12-01). It only affects servers configured with TLS 1.3 early data (`ssl_early_data on`). This nginx serves plain HTTP on port 80 behind the ALB with no TLS configuration at all (`grep -n "ssl\|listen" frontend/nginx.conf` shows only `listen 80;`), so the vulnerable code path is unreachable. ECR rescans every push, so it will be rechecked on each build.
+
+**Trade-off:** `apk upgrade` means builds on different days can contain slightly different package versions. Every build is still captured as an immutable, SHA-tagged image and scanned on push, so what is deployed never changes silently. The fully reproducible alternative is to bump pinned base-image versions regularly with a tool such as Dependabot or Renovate.
+
+#### Apply and verify
+
+The plan was saved and the exact reviewed plan was applied:
+
+```bash
+terraform plan -out=tfplan      # reviewed: Plan: 17 to add, 0 to change, 0 to destroy
+terraform apply tfplan          # applies exactly the saved plan
+rm tfplan                       # plan files can contain sensitive values
+terraform plan                  # No changes. Your infrastructure matches the configuration.
+```
+
+Part A manages 21 resources: 4 ECR (created first with `-target`), then 17 for the network, firewalls and IAM role. A follow-up plan shows no drift between the code and AWS.
+
+![Phase 3 – terraform apply complete](docs/screenshots/phase-03-terraform/phase-03-step-6-terraform-apply.png)
+
+The VPC resource map shows the network built by `vpc.tf`: two public subnets in two Availability Zones, both associated with `ecs-fargate-cicd-public-rt`, which routes `0.0.0.0/0` to the Internet Gateway. The unnamed route table is the VPC's automatic main route table: it has only the local route and no subnets use it, so a subnet added without an explicit association would get no internet route (a safe default).
+
+![Phase 3 – VPC resource map](docs/screenshots/phase-03-terraform/phase-03-step-6-vpc-resource-map.png)
+
+#### What exists after Part A
+
+| Resource | Cost |
+|---|---|
+| S3 state bucket (kept permanently) | Fractions of a cent per month |
+| VPC, subnets, Internet Gateway, route table, security groups, IAM role | Free |
+| ECR repositories with one image each | About $0.01 per month |
+
+Nothing in Part A is billed by the hour, so it stays in place for Part B.
+
+#### Next: Part B
+
+Load balancer (`alb.tf`), log groups (`cloudwatch.tf`), ECS cluster, task definitions and services (`ecs.tf`), Auto Scaling (`autoscaling.tf`), then validation at the ALB URL and teardown of the hourly-billed resources.
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `ScanNotFoundException` right after pushing; ECR showed 3 items for one push | Docker's builder adds provenance attestations by default, so the tag pointed to an image *index* (confirmed by its media type), which ECR basic scanning doesn't scan | Deleted the seed images (immutable tags can't be overwritten), rebuilt with `--provenance=false --sbom=false` so each tag is one plain image; the scan then completed |
+| ECR scan found **29 critical/high CVEs** (backend 1 critical/6 high, frontend 6 critical/16 high) | Outdated base-image packages: nginx 1.30.6, plus openssl, zlib, libxml2 and libxslt in Alpine | Triaged by package; upgraded to nginx 1.30.7 and added `apk upgrade --no-cache` to the runtime stages. Rescan: **0 critical/high**, 1 medium documented as an accepted risk |
+| Pasted commands left the terminal at a `>` prompt and nothing ran | Several multi-line commands were pasted at once, leaving a quote unclosed, so bash waited for more input | Pressed Ctrl+C, then pasted one command at a time |

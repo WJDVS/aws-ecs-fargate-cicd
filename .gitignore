@@ -24,11 +24,13 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
+# Backend settings: contains my AWS account ID (backend.hcl.example IS committed)
+terraform/backend.hcl
 # NOTE: .terraform.lock.hcl IS committed (it pins provider versions)
 # NOTE: terraform.tfvars IS committed in this project; it must never hold secrets
 
 # ---- Logs ----
-pm-debug.log*
+npm-debug.log*
 *.log
 
 # ---- OS and editor files ----
