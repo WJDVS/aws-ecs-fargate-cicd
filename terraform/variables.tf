@@ -49,6 +49,12 @@ variable "ecr_keep_images" {
   default     = 10
 }
 
+variable "log_retention_days" {
+  description = "Days to keep container logs in CloudWatch Logs"
+  type        = number
+  default     = 7
+}
+
 # Values computed once and reused in many files.
 locals {
   name_prefix = var.project
