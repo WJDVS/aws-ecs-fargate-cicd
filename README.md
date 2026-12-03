@@ -25,7 +25,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 |---|---|---|
 | 1 | Local Setup & Application Validation | ✅ Complete |
 | 2 | Containerization & Local Testing | ✅ Complete |
-| 3 | Infrastructure Provisioning (Terraform) | 🔄 Part A complete |
+| 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
 | 4 | Jenkins Master Setup | — |
 | 5 | Create & Push Jenkinsfile | — |
 | 6 | Deploy & Validate | — |
@@ -39,7 +39,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 aws-ecs-fargate-cicd/
 ├── backend/              # Node.js + Express API (port 8080) + Dockerfile
 ├── frontend/             # React + Vite app, multi-stage Dockerfile, nginx config
-├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM (ALB/ECS next)
+├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM, ALB, CloudWatch Logs, ECS, Auto Scaling
 ├── loadtest/             # siege load-test commands (Phase 7)
 ├── docs/
 │   ├── architecture/     # architecture diagram
@@ -210,7 +210,7 @@ Browser DevTools confirm the page calls `http://localhost:3000/api/guid` (same o
 
 Phase 3 is split into two parts:
 - **Part A – Foundations (complete):** state backend, network, firewalls, image repositories and IAM. Nothing in Part A is billed by the hour.
-- **Part B – Run the app:** load balancer, logs, ECS cluster and services, Auto Scaling. Billed by the hour, so the whole stack (Part A and Part B) is destroyed after each session.
+- **Part B – Run the app (complete):** load balancer, logs, ECS cluster and services, Auto Scaling. Billed by the hour, so the whole stack (Part A and Part B) is destroyed after each session.
 
 ### Part A – Foundations
 
@@ -251,7 +251,7 @@ terraform init -backend-config=backend.hcl
 | `security-groups.tf` | `alb-sg` (HTTP from the internet; out only to the tasks), `tasks-sg` (80/8080 **only from the ALB**; out only on 443) | The load balancer is the only way in; least-privilege rules in both directions |
 | `ecr.tf` | `ecs-fargate-cicd-frontend` and `ecs-fargate-cicd-backend` repositories | Immutable tags, scan on push, encryption, lifecycle policy keeping the last 10 images |
 | `iam.tf` | `ecs-fargate-cicd-task-execution-role` with `AmazonECSTaskExecutionRolePolicy` | Lets ECS pull images and write logs; trust limited to `ecs-tasks.amazonaws.com` **and my own account** (`aws:SourceAccount`); no task role, because the app calls no AWS APIs |
-| `outputs.tf` | VPC, subnet, security group, ECR and role identifiers | Values for Part B and the Jenkins pipeline |
+| `outputs.tf` | VPC, subnet, security group, ECR and role identifiers (Part B adds the app URL, cluster and service names, and the deployed image tag) | Values for Part B and the Jenkins pipeline |
 
 #### Seeding ECR with SHA-tagged images
 
@@ -358,6 +358,72 @@ aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --o
 
 Approximate cost while running (us-east-1, checked 2026-12-02): Fargate 2 × (0.5 vCPU + 1 GB) ≈ $0.049/h, ALB ≈ $0.03/h, 4 public IPv4 addresses ≈ $0.02/h, **≈ $0.10/hour in total**. ALB partial hours are billed as full hours.
 
+#### Terraform files (Part B)
+
+| File | Defines | Why |
+|---|---|---|
+| `alb.tf` | Internet-facing ALB `ecs-fargate-cicd-alb` in both public subnets; target groups `ecs-fargate-cicd-frontend-tg` (port 80, health check `/`) and `ecs-fargate-cicd-backend-tg` (port 8080, health check `/api/health`); HTTP listener on port 80 forwarding to the frontend, with a rule sending `/api/*` to the backend | One public entry point; path-based routing keeps the browser on a single origin (no CORS); `ip` targets because each Fargate task has its own network interface; 30-second deregistration delay for fast deployments; invalid HTTP headers dropped |
+| `cloudwatch.tf` | Log groups `/ecs/ecs-fargate-cicd-frontend` and `/ecs/ecs-fargate-cicd-backend`, 7-day retention (`log_retention_days` variable) | Fargate tasks are disposable, so container output is shipped to CloudWatch Logs; created by Terraform so the execution role never needs `logs:CreateLogGroup`, retention is capped (ECS-created groups keep logs forever) and `destroy` leaves nothing behind |
+| `ecs.tf` | Cluster `ecs-fargate-cicd-cluster`; Fargate task definitions `ecs-fargate-cicd-frontend` / `-backend` (0.5 vCPU, 1 GB, `awsvpc`, `X86_64`, image tag from the `image_tag` variable, logs to CloudWatch); services `ecs-fargate-cicd-frontend-service` / `-backend-service` attached to their ALB target groups | Exact SHA-tagged images (`latest` is rejected by variable validation); rolling deployments (100% / 200%) with the circuit breaker and automatic rollback; `apply` waits for steady state, so "Apply complete" means the tasks are healthy; public IPs instead of a NAT Gateway, with inbound still ALB-only; Container Insights off to avoid paid metrics |
+| `autoscaling.tf` | One scalable target and one target-tracking policy per service: 1 to 4 tasks, keeping `ECSServiceAverageCPUUtilization` near 50% (`autoscaling_*` variables) | Pay for one task when quiet and get up to four under load, automatically; scale out fast (60 s cooldown) and in cautiously (300 s) to avoid flapping; AWS manages the alarms; a variable validation ensures max ≥ min |
+
+**Known limitation:** HTTP only. HTTPS needs a domain name and an ACM certificate, which are outside this project's scope.
+
+#### Apply and verify (Part B)
+
+Part B was planned against the SHA-tagged images already in ECR (`3b09e6e`; later commits changed only Terraform and docs, not the app):
+
+```bash
+terraform plan -var="image_tag=3b09e6e" -out=tfplan   # reviewed: Plan: 16 to add, 0 to change, 0 to destroy
+terraform apply tfplan                                 # waits until both services are running and healthy
+rm tfplan
+terraform plan -var="image_tag=3b09e6e"                # No changes. Your infrastructure matches the configuration.
+```
+
+Part B adds 16 resources to Part A's 21 (37 in total). Because the ECS services use `wait_for_steady_state`, `Apply complete!` is printed only after both services have healthy tasks registered with the load balancer. New outputs give the app URL, cluster and service names (used later by Jenkins) and the deployed image tag.
+
+![Phase 3 – Part B terraform apply](docs/screenshots/phase-03-terraform/phase-03-step-11-terraform-apply.png)
+
+Smoke test through the load balancer:
+
+```bash
+APP_URL=$(terraform output -raw app_url)
+curl -s "$APP_URL/api/guid" | jq      # {"message":"SUCCESS","guid":"..."}  (backend, via the /api/* rule)
+curl -s "$APP_URL/api/health" | jq    # {"status":"ok"}
+curl -s -o /dev/null -w "%{http_code}\n" "$APP_URL/"   # 200  (frontend, via the default action)
+```
+
+#### Validation on AWS
+
+The app answers through the load balancer: **SUCCESS** plus a new GUID on every click, served entirely by ECS Fargate.
+
+![Phase 3 – SUCCESS + GUID through the ALB](docs/screenshots/phase-03-terraform/phase-03-step-12-alb-success-guid.png)
+
+The ALB resource map shows the routing built by `alb.tf`: listener HTTP:80, the `/api/*` rule to the backend target group, the default action to the frontend target group, and one healthy Fargate task (a private `10.0.x.x` IP) in each.
+
+![Phase 3 – ALB resource map](docs/screenshots/phase-03-terraform/phase-03-step-12-alb-resource-map.png)
+
+Both services are ACTIVE with 1/1 tasks running and their rollouts COMPLETED, both target groups are healthy, and each service has a 1–4 task scalable target with a 50% CPU target-tracking policy:
+
+![Phase 3 – ECS services, target health and Auto Scaling](docs/screenshots/phase-03-terraform/phase-03-step-12-ecs-services-scaling.png)
+
+Container output reaches CloudWatch Logs as JSON lines, including my requests and the ALB health checks every 15 seconds:
+
+![Phase 3 – backend logs in CloudWatch](docs/screenshots/phase-03-terraform/phase-03-step-12-cloudwatch-logs.png)
+
+#### Teardown
+
+At the end of the session, all 37 resources were destroyed from a reviewed destroy plan, and the checks confirm nothing billable remains (only the S3 state bucket and the budget, both created outside Terraform):
+
+```bash
+terraform plan -destroy -var="image_tag=3b09e6e" -out=tfdestroy   # reviewed: Plan: 0 to add, 0 to change, 37 to destroy
+terraform apply tfdestroy && rm tfdestroy
+terraform state list | wc -l                                        # 0
+aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --output text   # (empty)
+```
+
+![Phase 3 – terraform destroy complete](docs/screenshots/phase-03-terraform/phase-03-step-12-terraform-destroy.png)
+
 ### Problems I solved
 
 | Symptom | Cause | Fix |
@@ -365,3 +431,5 @@ Approximate cost while running (us-east-1, checked 2026-12-02): Fargate 2 × (0.
 | `ScanNotFoundException` right after pushing; ECR showed 3 items for one push | Docker's builder adds provenance attestations by default, so the tag pointed to an image *index* (confirmed by its media type), which ECR basic scanning doesn't scan | Deleted the seed images (immutable tags can't be overwritten), rebuilt with `--provenance=false --sbom=false` so each tag is one plain image; the scan then completed |
 | ECR scan found **29 critical/high CVEs** (backend 1 critical/6 high, frontend 6 critical/16 high) | Outdated base-image packages: nginx 1.30.6, plus openssl, zlib, libxml2 and libxslt in Alpine | Triaged by package; upgraded to nginx 1.30.7 and added `apk upgrade --no-cache` to the runtime stages. Rescan: **0 critical/high**, 1 medium documented as an accepted risk |
 | Pasted commands left the terminal at a `>` prompt and nothing ran | Several multi-line commands were pasted at once, leaving a quote unclosed, so bash waited for more input | Pressed Ctrl+C, then pasted one command at a time |
+| `terraform plan` showed `8 to add` instead of the expected `12` after adding `ecs.tf` | The plan ran while the file was only partly saved in VS Code (a ● on the tab), so Terraform read an incomplete file | Saved the file, confirmed it held all 3 resource blocks (`grep -c '^resource "'`), and re-ran the plan: `12 to add`. Now I check that every tab shows × before planning |
+| Saved plan files named `tfplan` / `tfdestroy` were not covered by `.gitignore` | The existing `*.tfplan` pattern only matches names *ending* in `.tfplan` | Added `tfplan` and `tfdestroy` to `.gitignore` and proved it with `git check-ignore -v` |
