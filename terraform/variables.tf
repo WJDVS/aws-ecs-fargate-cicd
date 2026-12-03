@@ -83,6 +83,29 @@ variable "service_desired_count" {
   default     = 1
 }
 
+variable "autoscaling_min_capacity" {
+  description = "Minimum number of tasks per service"
+  type        = number
+  default     = 1
+}
+
+variable "autoscaling_max_capacity" {
+  description = "Maximum number of tasks per service"
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.autoscaling_max_capacity >= var.autoscaling_min_capacity
+    error_message = "autoscaling_max_capacity must be greater than or equal to autoscaling_min_capacity."
+  }
+}
+
+variable "autoscaling_cpu_target" {
+  description = "Average CPU utilization (%) that target tracking keeps each service near"
+  type        = number
+  default     = 50
+}
+
 # Values computed once and reused in many files.
 locals {
   name_prefix = var.project
