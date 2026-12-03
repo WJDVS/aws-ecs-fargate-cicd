@@ -18,6 +18,9 @@ frontend/dist/
 *.tfstate
 *.tfstate.*
 *.tfplan
+# Saved plan files without an extension (plans can contain sensitive values)
+tfplan
+tfdestroy
 crash.log
 crash.*.log
 override.tf

@@ -30,3 +30,30 @@ output "task_execution_role_arn" {
   description = "ARN of the ECS task execution role."
   value       = aws_iam_role.task_execution.arn
 }
+
+# --- Part B ---
+
+output "app_url" {
+  description = "Public URL of the application (ALB, HTTP)"
+  value       = "http://${aws_lb.main.dns_name}"
+}
+
+output "alb_dns_name" {
+  description = "DNS name of the Application Load Balancer"
+  value       = aws_lb.main.dns_name
+}
+
+output "ecs_cluster_name" {
+  description = "ECS cluster name (used by the Jenkins deploy stage)"
+  value       = aws_ecs_cluster.main.name
+}
+
+output "ecs_service_names" {
+  description = "ECS service name per app (used by the Jenkins deploy stage)"
+  value       = { for key, service in aws_ecs_service.app : key => service.name }
+}
+
+output "deployed_image_tag" {
+  description = "Image tag (Git SHA) deployed to both services"
+  value       = var.image_tag
+}
