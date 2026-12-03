@@ -210,7 +210,7 @@ Browser DevTools confirm the page calls `http://localhost:3000/api/guid` (same o
 
 Phase 3 is split into two parts:
 - **Part A – Foundations (complete):** state backend, network, firewalls, image repositories and IAM. Nothing in Part A is billed by the hour.
-- **Part B – Run the app:** load balancer, logs, ECS cluster and services, Auto Scaling. Billed by the hour and torn down after each session.
+- **Part B – Run the app:** load balancer, logs, ECS cluster and services, Auto Scaling. Billed by the hour, so the whole stack (Part A and Part B) is destroyed after each session.
 
 ### Part A – Foundations
 
@@ -320,11 +320,43 @@ The VPC resource map shows the network built by `vpc.tf`: two public subnets in 
 | VPC, subnets, Internet Gateway, route table, security groups, IAM role | Free |
 | ECR repositories with one image each | About $0.01 per month |
 
-Nothing in Part A is billed by the hour, so it stays in place for Part B.
+Nothing in Part A is billed by the hour. It is still destroyed at the end of every session together with Part B, and rebuilt from code at the start of the next (see the teardown routine below).
 
-#### Next: Part B
+### Part B – Run the app
 
-Load balancer (`alb.tf`), log groups (`cloudwatch.tf`), ECS cluster, task definitions and services (`ecs.tf`), Auto Scaling (`autoscaling.tf`), then validation at the ALB URL and teardown of the hourly-billed resources.
+#### Cost control: full teardown after every session
+
+Only three things in Part B are billed by the hour: the Application Load Balancer, the running Fargate tasks, and the public IPv4 addresses they use. To pay nothing between working sessions, **everything Terraform manages is destroyed at the end of each session**, including the VPC, ECR repositories and images. Only the S3 state bucket (created outside Terraform, fractions of a cent per month) persists.
+
+Each session therefore starts by rebuilding from code:
+
+```bash
+# 1. Recreate the image repositories first (ECS needs images before services can start)
+terraform apply -target='aws_ecr_repository.app' -target='aws_ecr_lifecycle_policy.app'
+
+# 2. Rebuild both images from the current commit, push them, check the scans
+#    (REGISTRY and docker login are set as in "Seeding ECR with SHA-tagged images" above)
+GIT_SHA=$(git rev-parse --short HEAD)
+docker build --pull --platform linux/amd64 --provenance=false --sbom=false \
+  -t "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA" ./backend      # same for the frontend
+docker push "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA"
+
+# 3. Apply everything else, deploying that exact image tag
+terraform plan -var="image_tag=$GIT_SHA" -out=tfplan
+terraform apply tfplan
+```
+
+And ends with a reviewed destroy plan plus a check that nothing billable remains:
+
+```bash
+terraform plan -destroy -var="image_tag=$GIT_SHA" -out=tfdestroy   # review: N to destroy
+terraform apply tfdestroy
+aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --output text   # must print nothing
+```
+
+**Trade-off:** each session spends about 10–15 minutes rebuilding and rescanning images, and resource IDs change every time. In return, the idle cost is effectively $0, and every session proves the whole environment can be rebuilt from code.
+
+Approximate cost while running (us-east-1, checked 2026-12-02): Fargate 2 × (0.5 vCPU + 1 GB) ≈ $0.049/h, ALB ≈ $0.03/h, 4 public IPv4 addresses ≈ $0.02/h, **≈ $0.10/hour in total**. ALB partial hours are billed as full hours.
 
 ### Problems I solved
 
