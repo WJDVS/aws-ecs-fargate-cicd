@@ -55,6 +55,34 @@ variable "log_retention_days" {
   default     = 7
 }
 
+variable "image_tag" {
+  description = "Image tag to deploy for both services: the short Git SHA of the pushed commit"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{7,40}$", var.image_tag))
+    error_message = "image_tag must be a Git commit SHA (7 to 40 lowercase hex characters), never \"latest\"."
+  }
+}
+
+variable "task_cpu" {
+  description = "CPU units per Fargate task (1024 = 1 vCPU)"
+  type        = number
+  default     = 512
+}
+
+variable "task_memory" {
+  description = "Memory per Fargate task in MiB (must be a valid pair with task_cpu)"
+  type        = number
+  default     = 1024
+}
+
+variable "service_desired_count" {
+  description = "Tasks per service when first created (Auto Scaling manages it afterwards)"
+  type        = number
+  default     = 1
+}
+
 # Values computed once and reused in many files.
 locals {
   name_prefix = var.project
