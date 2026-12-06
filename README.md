@@ -535,3 +535,22 @@ aws ec2 run-instances \
 ```
 
 ![Phase 4 – Jenkins instance settings](docs/screenshots/phase-04-jenkins-setup/phase-04-step-3-jenkins-instance.png)
+
+### Jenkins toolchain
+
+Installed on `ecs-fargate-cicd-jenkins` so the pipeline can repeat the Phase 3 build-and-deploy routine:
+
+| Tool | Version | Source | Used for |
+|---|---|---|---|
+| Java (OpenJDK JRE) | 21.0.13 | Ubuntu archive (`openjdk-21-jre`) | Runs Jenkins (Java 21+ required) |
+| Jenkins LTS | 2.580.3 | Signed Jenkins apt repository (`debian-stable`) | CI/CD server, runs as the `jenkins` user under systemd |
+| Docker + buildx | 29.1.3 / 0.30.1 | Ubuntu archive (`docker.io`, `docker-buildx`) | `docker build --provenance=false --sbom=false` (decision 16) |
+| Git | 2.53.0 | Ubuntu archive | Checkout stage |
+| AWS CLI | 2.43.3 | Official AWS installer | ECR login, push, ECS deploy |
+
+- Java was installed **before** Jenkins, as the Jenkins documentation recommends.
+- `jenkins` is in the `docker` group so builds run without `sudo`. **Trade-off:** `docker` group membership is root-equivalent on the host; acceptable for a single-purpose build server reachable only by me and GitHub. Production options are rootless Docker or isolated build agents.
+- Docker and Jenkins are `systemctl enable`d, so they come back automatically after each stop/start.
+- **Keyless AWS access verified as the `jenkins` user:** `aws sts get-caller-identity` returns the `ecs-fargate-cicd-jenkins-role`, `aws configure list` shows credential type `iam-role` from `imds`, and `aws ecr describe-repositories` is **AccessDenied** (not granted), proving least privilege from the server itself.
+
+![Phase 4 – Jenkins toolchain and keyless role](docs/screenshots/phase-04-jenkins-setup/phase-04-step-4-jenkins-toolchain.png)
