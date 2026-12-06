@@ -26,7 +26,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 1 | Local Setup & Application Validation | ✅ Complete |
 | 2 | Containerization & Local Testing | ✅ Complete |
 | 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
-| 4 | Jenkins Master Setup | — |
+| 4 | Jenkins Master Setup | 🔄 In progress |
 | 5 | Create & Push Jenkinsfile | — |
 | 6 | Deploy & Validate | — |
 | 7 | Load Test & Scaling Validation | — |
@@ -433,3 +433,27 @@ aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --o
 | Pasted commands left the terminal at a `>` prompt and nothing ran | Several multi-line commands were pasted at once, leaving a quote unclosed, so bash waited for more input | Pressed Ctrl+C, then pasted one command at a time |
 | `terraform plan` showed `8 to add` instead of the expected `12` after adding `ecs.tf` | The plan ran while the file was only partly saved in VS Code (a ● on the tab), so Terraform read an incomplete file | Saved the file, confirmed it held all 3 resource blocks (`grep -c '^resource "'`), and re-ran the plan: `12 to add`. Now I check that every tab shows × before planning |
 | Saved plan files named `tfplan` / `tfdestroy` were not covered by `.gitignore` | The existing `*.tfplan` pattern only matches names *ending* in `.tfplan` | Added `tfplan` and `tfdestroy` to `.gitignore` and proved it with `git check-ignore -v` |
+
+---
+
+
+---
+
+## Phase 4 – Jenkins Master Setup
+
+**Goal:** build a secure, keyless Jenkins server that GitHub can trigger on every push, ready for the pipeline in Phase 5.
+
+Jenkins runs on one EC2 instance (`ecs-fargate-cicd-jenkins`, t3.medium) in the **default VPC**, deliberately outside the Terraform stack: the app environment is destroyed after every session, while Jenkins keeps its configuration on its own disk.
+
+### Cost control: Jenkins between sessions
+
+| Option | Idle cost / month | Chosen |
+|---|---|---|
+| Stop the instance, keep an Elastic IP | ≈ $6.05 (disk + idle IP) | |
+| **Stop the instance, no Elastic IP** | **≈ $2.40 (30 GB gp3 disk only)** | ✅ |
+| Terminate and rebuild every session | $0, but 30–45 min of rebuild per session | |
+
+- The instance is **stopped** at the end of every session. Its auto-assigned public IP is released, so no IP is billed while it's idle. The GitHub webhook URL is updated at the start of each session.
+- An Elastic IP will be allocated only for the Phase 8 review window, when reviewers need a stable URL.
+- The instance uses **standard** CPU-credit mode, so heavy builds slow down instead of adding unlimited-mode charges.
+- Running cost: t3.medium $0.0416/h + public IPv4 $0.005/h ≈ **$0.05/hour** (us-east-1, checked 2026-12-06).
