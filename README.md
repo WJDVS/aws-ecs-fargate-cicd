@@ -40,6 +40,7 @@ aws-ecs-fargate-cicd/
 ├── backend/              # Node.js + Express API (port 8080) + Dockerfile
 ├── frontend/             # React + Vite app, multi-stage Dockerfile, nginx config
 ├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM, ALB, CloudWatch Logs, ECS, Auto Scaling
+├── jenkins/              # Jenkins server: IAM trust/permissions policies (Phase 4), Jenkinsfile (Phase 5)
 ├── loadtest/             # siege load-test commands (Phase 7)
 ├── docs/
 │   ├── architecture/     # architecture diagram
@@ -436,9 +437,6 @@ aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --o
 
 ---
 
-
----
-
 ## Phase 4 – Jenkins Master Setup
 
 **Goal:** build a secure, keyless Jenkins server that GitHub can trigger on every push, ready for the pipeline in Phase 5.
@@ -457,3 +455,30 @@ Jenkins runs on one EC2 instance (`ecs-fargate-cicd-jenkins`, t3.medium) in the 
 - An Elastic IP will be allocated only for the Phase 8 review window, when reviewers need a stable URL.
 - The instance uses **standard** CPU-credit mode, so heavy builds slow down instead of adding unlimited-mode charges.
 - Running cost: t3.medium $0.0416/h + public IPv4 $0.005/h ≈ **$0.05/hour** (us-east-1, checked 2026-12-06).
+
+### Jenkins IAM role (least privilege, no access keys)
+
+Jenkins gets its own identity: `ecs-fargate-cicd-jenkins-role`, attached to the EC2 instance through the instance profile `ecs-fargate-cicd-jenkins-profile`. The server receives short-lived, automatically rotated credentials from the instance metadata service, so **no AWS access keys are stored in Jenkins**.
+
+| Pipeline need | Allowed actions | Scope |
+|---|---|---|
+| Log in to ECR | `ecr:GetAuthorizationToken` | `*` (required by AWS) |
+| Push images, skip existing immutable tags, check scans | ECR layer upload/download, `PutImage`, `DescribeImages`, `DescribeImageScanFindings` | The two project repositories only |
+| Register task definitions | `ecs:RegisterTaskDefinition`, `ecs:DescribeTaskDefinition` | `*` (no resource-level support) |
+| Deploy and wait for stability | `ecs:UpdateService`, `ecs:DescribeServices` | The two project services only |
+| Hand the execution role to ECS | `iam:PassRole` | Only `ecs-fargate-cicd-task-execution-role`, only to `ecs-tasks.amazonaws.com` |
+
+The policy lives in `jenkins/iam/` as a template; the account ID is filled in at apply time with `envsubst`, so it is never committed:
+
+```bash
+export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+envsubst '$ACCOUNT_ID' < jenkins/iam/jenkins-permissions-policy.json.tpl > /tmp/jenkins-permissions-policy.json
+aws iam create-role --role-name ecs-fargate-cicd-jenkins-role --assume-role-policy-document file://jenkins/iam/jenkins-trust-policy.json ...
+aws iam put-role-policy --role-name ecs-fargate-cicd-jenkins-role --policy-name ecs-fargate-cicd-jenkins-policy --policy-document file:///tmp/jenkins-permissions-policy.json
+aws iam create-instance-profile --instance-profile-name ecs-fargate-cicd-jenkins-profile ...
+aws iam add-role-to-instance-profile --instance-profile-name ecs-fargate-cicd-jenkins-profile --role-name ecs-fargate-cicd-jenkins-role
+```
+
+The IAM policy simulator proves the boundaries: deploying the services and passing the execution role are **allowed**, while deleting a service or passing any other role is an **implicit deny**. Passing an arbitrary role would let a compromised Jenkins escalate its own privileges, so that path is closed.
+
+![Phase 4 – Jenkins role least privilege proven with the policy simulator](docs/screenshots/phase-04-jenkins-setup/phase-04-step-1-iam-least-privilege.png)
