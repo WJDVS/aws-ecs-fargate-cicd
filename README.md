@@ -507,3 +507,31 @@ aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --ip-permissions "$
 Because my home IP can change between sessions, each session starts by checking it (`curl -s https://checkip.amazonaws.com`) and updating the two "my IP" rules if needed. In production, port 22 would be closed in favour of AWS Systems Manager Session Manager, with Jenkins in a private subnet behind a VPN.
 
 ![Phase 4 – Jenkins security group rules](docs/screenshots/phase-04-jenkins-setup/phase-04-step-2-jenkins-sg-rules.png)
+
+### Jenkins EC2 instance
+
+| Setting | Value | Why |
+|---|---|---|
+| Name / type | `ecs-fargate-cicd-jenkins`, t3.medium (2 vCPU, 4 GiB) | Enough memory for Jenkins plus Docker image builds |
+| Image | Official Ubuntu Server 26.04 LTS, resolved at launch from Canonical's SSM parameter | Always the newest patched AMI; same Ubuntu release as my WSL |
+| Network | Default VPC, us-east-1a, `ecs-fargate-cicd-jenkins-sg`, auto-assigned public IP | Separate from the app VPC that is destroyed every session; no idle IP charge when stopped |
+| Identity | Instance profile `ecs-fargate-cicd-jenkins-profile` | Keyless AWS access with the least-privilege role |
+| Metadata | IMDSv2 required, hop limit 1 | Blocks credential theft through the metadata service (SSRF) |
+| CPU credits | Standard | No unlimited-mode surplus charges during heavy builds |
+| Disk | 30 GiB gp3, **encrypted**, tagged `ecs-fargate-cicd-jenkins-root-volume` | Room for Docker layers; encryption at rest |
+| SSH key | `ecs-fargate-cicd-jenkins-key` (ED25519), generated in WSL; only the public key was imported | The private key never left my laptop and lives outside the repo |
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/ecs-fargate-cicd-jenkins-key -C "ecs-fargate-cicd-jenkins"
+aws ec2 import-key-pair --key-name ecs-fargate-cicd-jenkins-key --public-key-material fileb://$HOME/.ssh/ecs-fargate-cicd-jenkins-key.pub ...
+aws ec2 run-instances \
+  --image-id resolve:ssm:/aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
+  --instance-type t3.medium --key-name ecs-fargate-cicd-jenkins-key \
+  --subnet-id "$SUBNET_ID" --security-group-ids "$SG_ID" \
+  --iam-instance-profile Name=ecs-fargate-cicd-jenkins-profile \
+  --credit-specification CpuCredits=standard \
+  --metadata-options HttpTokens=required,HttpEndpoint=enabled,HttpPutResponseHopLimit=1 \
+  --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":30,"VolumeType":"gp3","Encrypted":true}}]' ...
+```
+
+![Phase 4 – Jenkins instance settings](docs/screenshots/phase-04-jenkins-setup/phase-04-step-3-jenkins-instance.png)
