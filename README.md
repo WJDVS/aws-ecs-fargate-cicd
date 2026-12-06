@@ -482,3 +482,28 @@ aws iam add-role-to-instance-profile --instance-profile-name ecs-fargate-cicd-je
 The IAM policy simulator proves the boundaries: deploying the services and passing the execution role are **allowed**, while deleting a service or passing any other role is an **implicit deny**. Passing an arbitrary role would let a compromised Jenkins escalate its own privileges, so that path is closed.
 
 ![Phase 4 – Jenkins role least privilege proven with the policy simulator](docs/screenshots/phase-04-jenkins-setup/phase-04-step-1-iam-least-privilege.png)
+
+### Jenkins security group
+
+`ecs-fargate-cicd-jenkins-sg` (default VPC, `ManagedBy=manual`) allows only what Jenkins needs, in both directions:
+
+| Direction | Port | Source / destination | Why |
+|---|---|---|---|
+| Inbound | 22 (SSH) | My IP only (`/32`) | Server administration from WSL |
+| Inbound | 8080 | My IP only (`/32`) | Jenkins web UI |
+| Inbound | 8080 | GitHub's webhook ranges (IPv4, from `api.github.com/meta`) | GitHub notifies Jenkins of each push |
+| Outbound | 443 | Anywhere | GitHub, ECR, ECS, Jenkins plugins, Docker Hub |
+| Outbound | 80 | Anywhere | Ubuntu package mirrors |
+
+AWS's default "allow all outbound" rule was removed. DNS, the instance metadata service (role credentials) and time sync are never filtered by security groups, so they keep working.
+
+GitHub's ranges are read live from its API and turned into rules with `jq`:
+
+```bash
+GH_PERMS=$(curl -s https://api.github.com/meta | jq -c '[{IpProtocol:"tcp",FromPort:8080,ToPort:8080,IpRanges:[.hooks[] | select(contains(":") | not) | {CidrIp:., Description:"GitHub webhooks"}]}]')
+aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --ip-permissions "$GH_PERMS"
+```
+
+Because my home IP can change between sessions, each session starts by checking it (`curl -s https://checkip.amazonaws.com`) and updating the two "my IP" rules if needed. In production, port 22 would be closed in favour of AWS Systems Manager Session Manager, with Jenkins in a private subnet behind a VPN.
+
+![Phase 4 – Jenkins security group rules](docs/screenshots/phase-04-jenkins-setup/phase-04-step-2-jenkins-sg-rules.png)
