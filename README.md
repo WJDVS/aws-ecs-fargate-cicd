@@ -26,7 +26,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 1 | Local Setup & Application Validation | ✅ Complete |
 | 2 | Containerization & Local Testing | ✅ Complete |
 | 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
-| 4 | Jenkins Master Setup | 🔄 In progress |
+| 4 | Jenkins Master Setup | ✅ Complete |
 | 5 | Create & Push Jenkinsfile | — |
 | 6 | Deploy & Validate | — |
 | 7 | Load Test & Scaling Validation | — |
@@ -630,6 +630,20 @@ GitHub notifies Jenkins the moment I push, instead of Jenkins polling every few 
 
 - **Two layers:** the security group only admits GitHub's webhook ranges (and my IP) on port 8080, and the shared secret proves each payload came from this repository.
 - Verified: the `ping` and a real `push` delivery both show **200** in GitHub's *Recent Deliveries*, and the Jenkins log shows the events arriving. Builds start once the pipeline job enables the GitHub hook trigger (Phase 5).
+- **Forged requests are refused:** sent from my own IP (allowed by the security group), a request with no signature and one with a fake signature both return **400**. Getting past the firewall is not enough without the secret.
 - **Session routine:** the instance has a new public IP after every start, so each session updates **Manage Jenkins → System → Jenkins URL** and the webhook's **Payload URL** (the secret stays the same).
 
 ![Phase 4 – GitHub webhook deliveries](docs/screenshots/phase-04-jenkins-setup/phase-04-step-8-webhook-deliveries.png)
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Cost review found an Elastic IP I wasn't using | An unattached Elastic IP is billed every hour it stays allocated, even with nothing attached | Released it, scanned every region for others, and chose "stop the instance, no Elastic IP" (Option B) for Jenkins |
+| The Jenkins security group still allowed all outbound traffic after adding the 443/80 rules | AWS adds an "allow all" (`-1`) egress rule to every new group, and the command that revokes it hadn't been run | Ran the revoke, then confirmed with `describe-security-groups` that only 443 and 80 remain |
+| `$JENKINS_IP` was empty in commands run on the server | Shell variables exist only in the shell that set them; they don't travel over SSH | Run those commands from WSL (`ssh … ubuntu@"$JENKINS_IP" '…'`), where the variable is set |
+| A screenshot was missing from a commit; `git status` showed `??` | The image was saved after `git add`, so it was never staged | Added and committed it separately; now I save screenshots first and check `git status --short` before committing |
+| Jenkins couldn't clone: `403 Write access to repository not granted` | The fine-grained token had only the Metadata permission; GitHub's message says "write" but reading code needs **Contents** | Added Contents: read-only (still no write access); the Git connection check then passed |
+| Build failed: `couldn't find remote ref refs/heads/master` | Jenkins jobs default to `*/master`; this repository uses `main` | Set the Branch Specifier to `*/main` |
+| After enabling matrix security, `config.xml` still granted `Hudson.Administer` to `anonymous` | The Anonymous row in the matrix still had Administer ticked | Unticked it and saved; `grep -c ":anonymous</permission>"` now returns 0. The server file, not the UI, is the source of truth |
+
