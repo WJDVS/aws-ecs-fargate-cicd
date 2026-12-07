@@ -616,3 +616,20 @@ sudo grep -c ":anonymous</permission>" /var/lib/jenkins/config.xml
 ![Phase 4 – matrix-based authorization](docs/screenshots/phase-04-jenkins-setup/phase-04-step-7-matrix-authorization.png)
 
 ![Phase 4 – reviewer denied access to Manage Jenkins](docs/screenshots/phase-04-jenkins-setup/phase-04-step-7-reviewer-access-denied.png)
+
+### GitHub webhook (push events, signed)
+
+GitHub notifies Jenkins the moment I push, instead of Jenkins polling every few minutes:
+
+| Setting | Value |
+|---|---|
+| Payload URL | `http://<jenkins-public-ip>:8080/github-webhook/` (trailing slash required) |
+| Content type | `application/json` |
+| Events | **Push only** (no pull-request builds, so forks can never run code on Jenkins once the repository is public) |
+| Secret | Random 64-hex value (`openssl rand -hex 32`), stored in Jenkins as the Secret-text credential `github-webhook-secret`; GitHub signs every payload (HMAC-SHA256) and Jenkins rejects unsigned or mis-signed requests |
+
+- **Two layers:** the security group only admits GitHub's webhook ranges (and my IP) on port 8080, and the shared secret proves each payload came from this repository.
+- Verified: the `ping` and a real `push` delivery both show **200** in GitHub's *Recent Deliveries*, and the Jenkins log shows the events arriving. Builds start once the pipeline job enables the GitHub hook trigger (Phase 5).
+- **Session routine:** the instance has a new public IP after every start, so each session updates **Manage Jenkins → System → Jenkins URL** and the webhook's **Payload URL** (the secret stays the same).
+
+![Phase 4 – GitHub webhook deliveries](docs/screenshots/phase-04-jenkins-setup/phase-04-step-8-webhook-deliveries.png)
