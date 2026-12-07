@@ -568,3 +568,23 @@ ssh -i ~/.ssh/ecs-fargate-cicd-jenkins-key ubuntu@"$JENKINS_IP" 'sudo test -f /v
 ```
 
 ![Phase 4 – Jenkins dashboard after setup](docs/screenshots/phase-04-jenkins-setup/phase-04-step-5-jenkins-dashboard.png)
+
+### GitHub access: read-only fine-grained token
+
+The repository is private, so Jenkins clones it with a **fine-grained personal access token** limited to exactly what the Checkout stage needs:
+
+| Setting | Value |
+|---|---|
+| Token | `ecs-fargate-cicd-jenkins-read`, expires after 60 days |
+| Repository access | Only `WJDVS/aws-ecs-fargate-cicd` |
+| Permissions | Contents: **read-only**, Metadata: read-only; everything else **no access** |
+| Stored as | Jenkins credential `github-pat` (Username with password), encrypted on disk, masked in logs |
+
+- The webhook is created by hand (not by Jenkins), so the token never needs admin or write rights.
+- Verified with Jenkins's Git connection check: without the credential the private repository is refused (*Authentication failed*); with `github-pat` the check passes.
+- The value is never written to a file, terminal or screenshot; `credentials.xml` stores it encrypted (`{…}`).
+- Alternative considered: a read-only **deploy key** (SSH, single repository, no expiry). The fine-grained token was chosen for HTTPS on port 443 and a built-in expiry.
+
+![Phase 4 – fine-grained GitHub token permissions](docs/screenshots/phase-04-jenkins-setup/phase-04-step-6-github-token-permissions.png)
+
+![Phase 4 – token stored as a Jenkins credential](docs/screenshots/phase-04-jenkins-setup/phase-04-step-6-jenkins-credential.png)
