@@ -554,3 +554,17 @@ Installed on `ecs-fargate-cicd-jenkins` so the pipeline can repeat the Phase 3 b
 - **Keyless AWS access verified as the `jenkins` user:** `aws sts get-caller-identity` returns the `ecs-fargate-cicd-jenkins-role`, `aws configure list` shows credential type `iam-role` from `imds`, and `aws ecr describe-repositories` is **AccessDenied** (not granted), proving least privilege from the server itself.
 
 ![Phase 4 – Jenkins toolchain and keyless role](docs/screenshots/phase-04-jenkins-setup/phase-04-step-4-jenkins-toolchain.png)
+
+### Jenkins first-time setup
+
+- **Unlocked** with the one-time password from `/var/lib/jenkins/secrets/initialAdminPassword`, read over SSH (root-only file, deleted by Jenkins after setup). This prevents anyone who finds the page from claiming the server first.
+- **Suggested plugins** installed, including Pipeline, Git, GitHub (webhook trigger), GitHub Branch Source, Credentials and Matrix Authorization Strategy (per-user permissions for the read-only reviewer).
+- **Admin user** `wjdvs-admin` (non-default username; long unique password kept in a password manager, never shared). Self sign-up is disabled; reviewers get their own read-only account.
+- Because the public IP changes every session (no Elastic IP), the Jenkins URL is refreshed at the start of each session together with the GitHub webhook.
+
+```bash
+ssh -i ~/.ssh/ecs-fargate-cicd-jenkins-key ubuntu@"$JENKINS_IP" 'sudo test -f /var/lib/jenkins/secrets/initialAdminPassword && echo "unlock file still there" || echo "unlock file removed"'
+# unlock file removed
+```
+
+![Phase 4 – Jenkins dashboard after setup](docs/screenshots/phase-04-jenkins-setup/phase-04-step-5-jenkins-dashboard.png)
