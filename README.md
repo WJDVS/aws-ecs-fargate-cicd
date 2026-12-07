@@ -588,3 +588,31 @@ The repository is private, so Jenkins clones it with a **fine-grained personal a
 ![Phase 4 – fine-grained GitHub token permissions](docs/screenshots/phase-04-jenkins-setup/phase-04-step-6-github-token-permissions.png)
 
 ![Phase 4 – token stored as a Jenkins credential](docs/screenshots/phase-04-jenkins-setup/phase-04-step-6-jenkins-credential.png)
+
+### Read-only reviewer account (matrix-based security)
+
+Reviewers get their own login; the admin account is never shared. Authorization moved from "logged-in users can do anything" to **matrix-based security** (Matrix Authorization Strategy plugin):
+
+| User | Permissions | Result |
+|---|---|---|
+| `wjdvs-admin` | Overall/Administer | Full control (me only) |
+| `reviewer` | Overall/Read, Job/Read, View/Read | Sees jobs, build history and console logs; cannot build, configure, browse workspaces, see credentials or manage Jenkins |
+| Anonymous / Authenticated Users | None | Only the login page; no permission just for being logged in |
+
+Verified as `reviewer` in a private browser window: no New Item / Build Now / Configure, and `/manage/` returns *Access Denied* ("reviewer is missing a permission, one of Overall/Manage, Overall/Administer is required"). The admin row was added **before** saving to avoid locking out administration; break-glass recovery is editing `config.xml` over SSH.
+
+The server-side check is the source of truth, not the UI: it confirms exactly one administrator, three read permissions for the reviewer and **no** `anonymous` entries.
+
+```bash
+sudo grep -oE "<permission>USER:[^<]+</permission>" /var/lib/jenkins/config.xml
+# USER:hudson.model.Hudson.Administer:wjdvs-admin
+# USER:hudson.model.Hudson.Read:reviewer
+# USER:hudson.model.Item.Read:reviewer
+# USER:hudson.model.View.Read:reviewer
+sudo grep -c ":anonymous</permission>" /var/lib/jenkins/config.xml
+# 0
+```
+
+![Phase 4 – matrix-based authorization](docs/screenshots/phase-04-jenkins-setup/phase-04-step-7-matrix-authorization.png)
+
+![Phase 4 – reviewer denied access to Manage Jenkins](docs/screenshots/phase-04-jenkins-setup/phase-04-step-7-reviewer-access-denied.png)
