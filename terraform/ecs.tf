@@ -1,6 +1,8 @@
 # ECS on Fargate: one cluster, one task definition and one service per app.
 # Each service keeps its tasks running, registers them with its ALB target group
 # and rolls out new task definition revisions with zero downtime.
+# Ownership : Terraform builds the platform and the FIRST revision
+# at bootstrap; Jenkins owns later deployments (new revisions + update-service).
 
 resource "aws_ecs_cluster" "main" {
   name = "${local.name_prefix}-cluster"
@@ -96,7 +98,12 @@ resource "aws_ecs_service" "app" {
   wait_for_steady_state = true      # apply finishes only when tasks are running and healthy
 
   lifecycle {
-    ignore_changes = [desired_count] # Auto Scaling owns the task count after creation
+    # Attributes owned by something other than Terraform after creation:
+    #   desired_count   -> Application Auto Scaling (1-4 tasks at 50% CPU)
+    #   task_definition -> Jenkins (registers new revisions and points the
+    #                      service at them); without this, a later apply would
+    #                      roll the service back to var.image_tag
+    ignore_changes = [desired_count, task_definition]
   }
 
   # A target group must be attached to the ALB before a service can use it

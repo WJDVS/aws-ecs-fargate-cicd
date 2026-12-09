@@ -27,7 +27,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 2 | Containerization & Local Testing | ✅ Complete |
 | 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
 | 4 | Jenkins Master Setup | ✅ Complete |
-| 5 | Create & Push Jenkinsfile | — |
+| 5 | Create & Push Jenkinsfile | 🔄 In progress |
 | 6 | Deploy & Validate | — |
 | 7 | Load Test & Scaling Validation | — |
 | 8 | Documentation & Submission | — |
@@ -646,4 +646,34 @@ GitHub notifies Jenkins the moment I push, instead of Jenkins polling every few 
 | Jenkins couldn't clone: `403 Write access to repository not granted` | The fine-grained token had only the Metadata permission; GitHub's message says "write" but reading code needs **Contents** | Added Contents: read-only (still no write access); the Git connection check then passed |
 | Build failed: `couldn't find remote ref refs/heads/master` | Jenkins jobs default to `*/master`; this repository uses `main` | Set the Branch Specifier to `*/main` |
 | After enabling matrix security, `config.xml` still granted `Hudson.Administer` to `anonymous` | The Anonymous row in the matrix still had Administer ticked | Unticked it and saved; `grep -c ":anonymous</permission>"` now returns 0. The server file, not the UI, is the source of truth |
+
+---
+
+## Phase 5 – Create & Push Jenkinsfile
+
+**Goal:** turn the Phase 3 build-and-deploy routine into a pipeline in Git (`jenkins/Jenkinsfile`) that Jenkins runs automatically on every push to `main`.
+
+### Deployment ownership: Terraform builds the platform, Jenkins deploys the app
+
+Every setting needs exactly one owner; if two tools change it, they undo each other (drift). Once Jenkins deploys new images, a later `terraform apply` would otherwise switch the services back to the image Terraform knows about. Decision:
+
+| Owner | Owns | How |
+|---|---|---|
+| Terraform | The platform: network, ALB, cluster, services, the **first** task-definition revision (created at bootstrap from `image_tag`) | `terraform apply` |
+| Jenkins | **Deployments:** new task-definition revisions with each commit's SHA-tagged images, and pointing the services at them | `register-task-definition` + `update-service` |
+| Application Auto Scaling | The number of running tasks | Target tracking at 50% CPU |
+
+In `terraform/ecs.tf` the services now ignore both attributes owned elsewhere:
+
+```hcl
+lifecycle {
+  ignore_changes = [desired_count, task_definition]
+}
+```
+
+- **Why not let Jenkins run Terraform?** Jenkins would need rights over every resource Terraform manages plus access to the state file. Keeping Terraform off Jenkins means its role stays the least-privilege one built in Phase 4 (register task definitions, update two services, pass one role).
+- **Trade-off:** Terraform no longer shows which image is live; ECS does (`describe-services`). The `deployed_image_tag` output now describes only the bootstrap tag.
+- Revisions registered by Jenkins aren't managed by Terraform, so they remain listed after `terraform destroy`. They are free and are superseded by new revisions in the next session.
+
+![Phase 5 – Terraform ignores task_definition so Jenkins owns deployments](docs/screenshots/phase-05-jenkinsfile/phase-05-step-0-deployment-ownership.png)
 

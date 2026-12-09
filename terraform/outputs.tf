@@ -1,5 +1,4 @@
 # Values printed after apply and readable with "terraform output".
-# Some contain the account ID: don't screenshot them uncropped.
 
 output "vpc_id" {
   description = "ID of the project VPC."
@@ -54,6 +53,6 @@ output "ecs_service_names" {
 }
 
 output "deployed_image_tag" {
-  description = "Image tag (Git SHA) deployed to both services"
+  description = "Image tag (Git SHA) Terraform deployed at bootstrap. Later deployments are made by Jenkins; check ECS (describe-services) for the live image."
   value       = var.image_tag
 }
