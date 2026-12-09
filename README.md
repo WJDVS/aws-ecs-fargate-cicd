@@ -696,6 +696,13 @@ Stages are added one at a time, and each is proven by a real run before the next
 - Jenkins is running as `ecs-fargate-cicd-jenkins-role`. Only the role name is printed: the full ARN contains the account ID, and reviewers can read every console log;
 - both ECS services are `ACTIVE`, so a run against a torn-down stack fails in seconds with a clear message instead of halfway through a deployment.
 
+**Checkout** records the short commit SHA (`git rev-parse --short=7 HEAD`), the same 7-character form the bootstrap uses:
+- it becomes the tag for every image and task-definition revision the build creates, so any running container can be traced back to the exact commit;
+- it is validated with the same rule as Terraform's `image_tag` (7–40 hex characters, never `latest`);
+- each build is named `#<number> - <sha>` and described with the commit message, so the build history reads like the Git log.
+
+![Phase 5 – Checkout stage: builds named after their commit SHA](docs/screenshots/phase-05-jenkinsfile/phase-05-step-3-checkout-sha.png)
+
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
 ### Pipeline job `ecs-fargate-cicd-pipeline`
