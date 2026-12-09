@@ -57,5 +57,29 @@ pipeline {
         '''
       }
     }
+
+    stage('Checkout') {
+      // Declarative already checked out the pushed commit ("Declarative: Checkout SCM").
+      // This stage records its short SHA: the tag for every image and task
+      // definition revision this build creates, so any running container can be
+      // traced back to the exact commit.
+      steps {
+        script {
+          env.GIT_SHA = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
+          currentBuild.displayName = "#${env.BUILD_NUMBER} - ${env.GIT_SHA}"
+          currentBuild.description = sh(script: 'git log -1 --pretty=%s', returnStdout: true).trim()
+        }
+        sh '''
+          set -eu
+          # Same rule as Terraform's image_tag validation: hex only, never "latest"
+          if ! echo "$GIT_SHA" | grep -Eq '^[0-9a-f]{7,40}$'; then
+            echo "Invalid image tag: $GIT_SHA"
+            exit 1
+          fi
+          echo "Image tag for this build: $GIT_SHA"
+          git log -1 --pretty='Commit:  %H%nAuthor:  %an%nDate:    %cI%nMessage: %s'
+        '''
+      }
+    }
   }
 }
