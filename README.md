@@ -677,3 +677,24 @@ lifecycle {
 
 ![Phase 5 – Terraform ignores task_definition so Jenkins owns deployments](docs/screenshots/phase-05-jenkinsfile/phase-05-step-0-deployment-ownership.png)
 
+### The pipeline: `jenkins/Jenkinsfile`
+
+The pipeline is written as code (a declarative Jenkinsfile) and lives in the repository next to the app, so it is versioned and reviewed like any other change. If the Jenkins server were lost, a new one would rebuild the same pipeline from Git.
+
+| Setting | Value | Why |
+|---|---|---|
+| `agent any` | The Jenkins server itself | Single-node setup; production would use separate build agents |
+| `disableConcurrentBuilds()` | One build at a time | Two deployments must never race each other |
+| `timeout(30 min)` | Builds are aborted after 30 minutes | A stuck build can't run (and bill) forever |
+| `buildDiscarder` | Keep the last 20 builds | Bounded disk use on the 30 GB volume |
+| `environment` | Region, name prefix, cluster | One place for shared values; **no account ID**, which is looked up at run time |
+
+Stages are added one at a time, and each is proven by a real run before the next is written.
+
+**Preflight** checks, before any build work:
+- the tools exist (Git, AWS CLI, Docker, buildx, jq);
+- Jenkins is running as `ecs-fargate-cicd-jenkins-role`. Only the role name is printed: the full ARN contains the account ID, and reviewers can read every console log;
+- both ECS services are `ACTIVE`, so a run against a torn-down stack fails in seconds with a clear message instead of halfway through a deployment.
+
+`jq` (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
+

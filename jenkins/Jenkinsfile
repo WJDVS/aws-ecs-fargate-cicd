@@ -1,0 +1,61 @@
+// aws-ecs-fargate-cicd pipeline (Phase 5)
+// Runs on every push to main (GitHub webhook -> job ecs-fargate-cicd-pipeline).
+// Jenkins owns deployments; Terraform owns the platform.
+// Rules: AWS access comes from the instance role (no keys); nothing that
+// contains the account ID is printed, because reviewers can read these logs.
+// Stages are added one at a time, each proven by a real run.
+
+pipeline {
+  agent any // the Jenkins server itself (single-node setup)
+
+  options {
+    disableConcurrentBuilds()                     // one deployment at a time
+    timestamps()                                  // time on every log line
+    buildDiscarder(logRotator(numToKeepStr: '20')) // keep the last 20 builds
+    timeout(time: 30, unit: 'MINUTES')            // a stuck build can't run forever
+  }
+
+  environment {
+    AWS_REGION         = 'us-east-1'
+    AWS_DEFAULT_REGION = 'us-east-1'              // read by the AWS CLI
+    PREFIX             = 'ecs-fargate-cicd'
+    CLUSTER            = 'ecs-fargate-cicd-cluster'
+  }
+
+  stages {
+    stage('Preflight') {
+      steps {
+        sh '''
+          set -eu
+
+          echo "== Tools =="
+          git --version
+          aws --version
+          echo "docker $(docker version --format '{{.Server.Version}}')"
+          docker buildx version
+          jq --version
+
+          echo "== AWS identity (role name only; the full ARN contains the account ID) =="
+          ROLE=$(aws sts get-caller-identity --query Arn --output text | cut -d/ -f2)
+          echo "Role: $ROLE"
+          if [ "$ROLE" != "${PREFIX}-jenkins-role" ]; then
+            echo "Unexpected identity: expected ${PREFIX}-jenkins-role"
+            exit 1
+          fi
+
+          echo "== Deployment targets =="
+          for APP in frontend backend; do
+            SVC="${PREFIX}-${APP}-service"
+            STATUS=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SVC" \
+              --query 'services[0].status' --output text)
+            echo "$SVC: $STATUS"
+            if [ "$STATUS" != "ACTIVE" ]; then
+              echo "$SVC is not ACTIVE. Is the app stack bootstrapped (decision 8)?"
+              exit 1
+            fi
+          done
+        '''
+      }
+    }
+  }
+}
