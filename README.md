@@ -1,252 +1,716 @@
-# AWS WordPress Database Migration Project
+# aws-ecs-fargate-cicd
 
-## Overview
+**Git push deploys automatically to auto-scaling AWS ECS Fargate containers.**
 
-This project demonstrates a lift-and-shift style migration of a WordPress application between AWS environments. A WordPress application and MySQL database were deployed on a source EC2 instance, backed up using `mysqldump`, stored in Amazon S3, and restored into a separate target EC2 environment. The migration was validated by confirming that all WordPress tables and application data were successfully restored.
+This project takes a two-tier web app (a React frontend served by nginx and a Node.js API backend that returns a GUID) from "runs on my laptop" to "runs on AWS ECS Fargate, deploys itself on every git push through Jenkins, and scales automatically on CPU load."
 
----
+When the frontend reaches the backend, the page shows **SUCCESS** plus a GUID. That same check proves every phase works, from my laptop to the cloud.
 
 ## Architecture
 
-<img width="1536" height="1024" alt="ChatGPT Image Jun 17, 2026, 07_28_33 AM" src="https://github.com/user-attachments/assets/823bf482-436d-4544-8298-a29e6419c01d" />
+> **Status:** this is the target architecture. It is being built phase by phase; see [Phases](#phases) for what is complete.
 
----
+![Architecture](docs/architecture/architecture-diagram.png)
 
-# Technologies Used
+- **App:** React frontend (nginx, port 80) and Node.js API (port 8080) running as ECS Fargate services behind one Application Load Balancer (`/` → frontend, `/api/*` → backend).
+- **Infrastructure as Code:** Terraform builds the VPC, load balancer, ECS cluster and services, ECR repositories, IAM roles, CloudWatch logs and Auto Scaling.
+- **CI/CD:** Jenkins on EC2 builds Docker images on every push, tags them with the Git commit SHA, pushes them to ECR and deploys them to ECS.
+- **Scaling:** each service scales from 1 to 4 tasks when average CPU passes 50%.
 
-* Amazon EC2
-* Amazon S3
-* IAM Roles
-* Ubuntu Linux
-* Apache
-* PHP
-* MySQL
-* WordPress
-* AWS CLI
-* SSH
+## Phases
 
----
+Each phase builds on the one before it. Documentation is added as the project progresses.
 
-# Source Environment
+| Phase | Title | Status |
+|---|---|---|
+| 1 | Local Setup & Application Validation | ✅ Complete |
+| 2 | Containerization & Local Testing | ✅ Complete |
+| 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
+| 4 | Jenkins Master Setup | ✅ Complete |
+| 5 | Create & Push Jenkinsfile | 🔄 In progress |
+| 6 | Deploy & Validate | — |
+| 7 | Load Test & Scaling Validation | — |
+| 8 | Documentation & Submission | — |
+| 9 | Bonus: GitOps with GitHub Actions | — |
 
-The source environment consisted of:
-
-* Ubuntu EC2 instance
-* Apache Web Server
-* PHP Runtime
-* MySQL Database Server
-* WordPress Application
-
-The WordPress database was created automatically during the WordPress installation and stored in:
+## Repository structure
 
 ```text
-wordpress_db
+aws-ecs-fargate-cicd/
+├── backend/              # Node.js + Express API (port 8080) + Dockerfile
+├── frontend/             # React + Vite app, multi-stage Dockerfile, nginx config
+├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM, ALB, CloudWatch Logs, ECS, Auto Scaling
+├── jenkins/              # Jenkins server: IAM trust/permissions policies (Phase 4), Jenkinsfile (Phase 5)
+├── loadtest/             # siege load-test commands (Phase 7)
+├── docs/
+│   ├── architecture/     # architecture diagram
+│   └── screenshots/      # evidence for each phase
+├── docker-compose.yml    # runs both containers locally, routing like the ALB
+├── .gitignore            # keeps secrets, state files and build output out of Git
+├── .gitattributes        # enforces LF line endings on every machine
+└── README.md
 ```
 
 ---
 
-# Data Dump (Backup)
+## Phase 1 – Local Setup & Application Validation
 
-To simulate extracting data from a legacy environment, a database backup was created using:
+**Goal:** run the two-tier app locally and confirm the frontend reaches the backend, before any containers or cloud resources are involved.
+
+### Prerequisites (WSL2 Ubuntu 26.04 on Windows 11)
+
+| Tool | Version | Used in |
+|---|---|---|
+| Git | 2.x | All phases |
+| Node.js (via nvm 0.41.0) | 24 LTS | Phase 1 onward |
+| jq | 1.x | API testing |
+| Docker / Compose | 29.x / v5.x | Phase 2 onward |
+| Terraform | 1.16+ | Phase 3 onward |
+| AWS CLI | v2 (IAM user, us-east-1; never root) | Phase 3 onward |
+
+### Application
+
+**Backend** (`backend/`): Node.js 24 + Express 5.3, listening on port 8080.
+
+| Route | Response | Used by |
+|---|---|---|
+| `GET /api/guid` | `{"message":"SUCCESS","guid":"<uuid>"}` | The React page |
+| `GET /api/health` | `{"status":"ok"}` | ALB health check |
+
+- All routes live under `/api` because the ALB forwards `/api/*` without stripping the prefix. The same paths therefore work locally, in Docker and on AWS.
+- Each request is logged as one JSON line, ready for CloudWatch Logs.
+- The server shuts down gracefully on SIGTERM, so ECS deployments and scale-in don't cut off requests.
+
+**Frontend** (`frontend/`): React 19 + Vite 8, dev server on port 3000. The backend base URL is set in one place, `frontend/src/config.js`.
+
+### Run locally
+
+The backend is tested on its own first, then the frontend is connected to it. If something breaks, this order shows which half is at fault.
+
+#### 1. Clone the repository
 
 ```bash
-sudo mysqldump wordpress_db > wordpress_backup.sql
+git clone git@github.com:WJDVS/aws-ecs-fargate-cicd.git
+cd aws-ecs-fargate-cicd
 ```
 
-This command exported the entire WordPress database into a SQL file.
-
----
-
-# Upload Backup to Amazon S3
-
-An S3 bucket was created to stage the migration data.
+#### 2. Start the backend and test the API
 
 ```bash
-aws s3 cp wordpress_backup.sql s3://wordpress-migration-bucket/
+# Terminal 1 – backend
+cd backend && npm install && npm start      # prints: Backend listening on port 8080
 ```
-
-The upload was verified using:
 
 ```bash
-aws s3 ls s3://wordpress-migration-bucket/
+# Terminal 2 – test every route (from the repository root)
+curl -s http://localhost:8080/api/guid | jq                  # SUCCESS + a new GUID each call
+curl -s http://localhost:8080/api/health | jq                # {"status":"ok"}
+curl -s http://localhost:8080/does-not-exist | jq            # JSON 404
 ```
 
----
+Each request also appears in Terminal 1 as one JSON log line with its path, status code and response time.
 
-# Target Environment
+![Phase 1 – API tested with curl](docs/screenshots/phase-01-local-setup/phase-01-step-6-curl-api.png)
 
-A second Ubuntu EC2 instance was provisioned to simulate the target environment.
-
-Software installed:
-
-* MySQL Server
-* AWS CLI
-
-An IAM role was attached to provide access to Amazon S3.
-
----
-
-# Download Backup from S3
-
-The backup file was downloaded from Amazon S3:
+#### 3. Start the frontend
 
 ```bash
-aws s3 cp s3://wordpress-migration-bucket/wordpress_backup.sql .
+# Terminal 2 – frontend (leave the backend running in Terminal 1)
+cd frontend && npm install && npm run dev   # http://localhost:3000
 ```
 
-Verification:
+Expected: the page at `http://localhost:3000` shows **SUCCESS** and a GUID. Each click on **Get a new GUID** returns a new one.
+
+![Phase 1 – SUCCESS + GUID](docs/screenshots/phase-01-local-setup/phase-01-step-8-success-guid.png)
+
+> **Since Phase 2:** the frontend calls the API with a relative URL (`/api/guid`), and the Vite dev server forwards `/api` to `localhost:8080`. These local-development commands work unchanged.
+
+> **Since Phase 3:** the unused CORS middleware was removed and the `X-Powered-By` header disabled, because every environment now calls the API on the same origin. The Phase 1 screenshots show the earlier behaviour.
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `npm` worked in WSL but `node` was "not found" | WSL adds Windows folders to the Linux `PATH`, so the Windows copy of npm was answering | Installed Node 24 inside Linux with nvm, which puts its own `bin` folder first in `PATH` |
+| Blank page, then "Could not reach the backend – Failed to fetch" | The export line in `config.js` was lost while pasting; then the backend process had stopped | Restored the export; tested each link separately (`ss -ltnp`, opening the API URL directly) and restarted the backend in its own terminal |
+| Git warned "CRLF will be replaced by LF" | VS Code on Windows saved files with Windows line endings, which break scripts inside Linux containers | Converted files with `dos2unix`, set VS Code to save LF, and added `.gitattributes` so every machine uses LF |
+
+---
+
+## Phase 2 – Containerization & Local Testing
+
+**Goal:** package both apps as Docker images (the exact form ECS Fargate runs) and prove they work together locally, with routing that mirrors the AWS load balancer.
+
+### Images
+
+| Image | Base | Port | Highlights |
+|---|---|---|---|
+| `ecs-fargate-cicd-backend` | `node:24.22.3-alpine` | 8080 | `npm ci --omit=dev` from the lock file, cache-friendly layer order, runs as non-root `node` user, exec-form `CMD` so SIGTERM reaches Node |
+| `ecs-fargate-cicd-frontend` | `node:24.22.3-alpine` → `nginx:1.30.7-alpine` | 80 | Multi-stage build (only `dist/` is shipped), SPA fallback, immutable caching for hashed assets, `no-cache` for `index.html` |
+
+Base images are pinned to exact versions so every build (laptop, Jenkins, GitHub Actions) starts from the same foundation. (Phase 2 used `nginx:1.30.6-alpine`; Phase 3 moved to `1.30.7` after ECR scanning found CVEs. The size measurements below were taken in Phase 2.)
+
+The multi-stage build cut the frontend image from **344 MB** (build stage: Node, source and `node_modules`) to **93 MB** (nginx and static files only), about **73% smaller**. Smaller images push to ECR faster and start faster on Fargate when Auto Scaling adds tasks.
+
+![Phase 2 – image sizes](docs/screenshots/phase-02-docker/phase-02-step-4-image-sizes.png)
+
+Backend container tested on its own: API and health check respond, the app runs as the non-root `node` user, and `docker stop` triggers graceful shutdown (`SIGTERM received, shutting down`), the same signal ECS sends when replacing a task.
+
+![Phase 2 – backend container: curl, non-root user, graceful shutdown](docs/screenshots/phase-02-docker/phase-02-step-3-backend-container-curl.png)
+
+### Routing: one image for every environment
+
+The frontend calls the API with a **relative URL** (`/api/guid`), so the same image works everywhere:
+
+| Environment | Who sends `/api/*` to the backend |
+|---|---|
+| `npm run dev` | Vite dev proxy → `localhost:8080` |
+| `docker compose` | nginx, via the compose-mounted `frontend/nginx-local-api.conf` |
+| AWS (Phase 3) | Application Load Balancer path rule → backend target group |
+
+The `/api` proxy is **deliberately not baked into the image**. In ECS the ALB routes `/api`, and a hard-coded `proxy_pass http://backend:8080` would stop nginx from starting there ("host not found in upstream"). If an `/api` request ever reaches the frontend image directly, nginx returns a clear JSON 404, so a routing mistake is obvious.
+
+### Run with Docker Compose
 
 ```bash
-ls -lh wordpress_backup.sql
+docker compose up --build -d     # build both images and start them
+docker compose ps                # both containers should show (healthy)
+# open http://localhost:3000     -> SUCCESS + GUID
+docker compose logs -f backend   # JSON request logs
+docker compose down              # stop and remove containers
 ```
+
+- The backend is **not published** to the host (`expose`, not `ports`). Only nginx can reach it, mirroring the AWS security group that allows only the ALB.
+- nginx starts only after the backend's `/api/health` check passes (`depends_on: service_healthy`).
+
+![Phase 2 – compose ps healthy](docs/screenshots/phase-02-docker/phase-02-step-7-compose-ps.png)
+
+Expected: the page at `http://localhost:3000` shows **SUCCESS** and a GUID, now served entirely by containers.
+
+![Phase 2 – SUCCESS + GUID from containers](docs/screenshots/phase-02-docker/phase-02-step-7-success-guid.png)
+
+The API is reached through nginx on port 3000, never directly on 8080:
+
+![Phase 2 – API reached through nginx](docs/screenshots/phase-02-docker/phase-02-step-7-api-through-nginx.png)
+
+Browser DevTools confirm the page calls `http://localhost:3000/api/guid` (same origin, no CORS). The response headers `Server: nginx` and `X-Powered-By: Express` show the request passed through nginx and was answered by the backend. (In Phase 3 the backend stopped sending `X-Powered-By` as a hardening step.)
+
+![Phase 2 – same-origin API call in DevTools](docs/screenshots/phase-02-docker/phase-02-step-7-devtools-same-origin.png)
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `docker build` failed: `open Dockerfile: no such file or directory` | The frontend Dockerfile and `nginx.conf` were created with a relative path (`code frontend/Dockerfile`) while inside `backend/`, so they landed in `backend/frontend/` | Found them with `find`, moved them with absolute paths (`mv`), removed the stray folder with `rmdir`, and now create files from the repo root |
 
 ---
 
-# Create Target Database
+## Phase 3 – Infrastructure Provisioning (Terraform)
 
-A new database was created on the target server:
+**Goal:** build the AWS environment entirely from code, then run the Phase 2 images on ECS Fargate behind an Application Load Balancer.
 
-```sql
-CREATE DATABASE target_wordpress_db;
-```
+Phase 3 is split into two parts:
+- **Part A – Foundations (complete):** state backend, network, firewalls, image repositories and IAM. Nothing in Part A is billed by the hour.
+- **Part B – Run the app (complete):** load balancer, logs, ECS cluster and services, Auto Scaling. Billed by the hour, so the whole stack (Part A and Part B) is destroyed after each session.
 
----
+### Part A – Foundations
 
-# Data Load (Restore)
+#### Pre-flight: backend hardening
 
-The database backup was restored into the target database:
+Before any image reached AWS, the backend was hardened:
+- removed the `cors` dependency and middleware, which no longer did anything because every environment calls the API on the same origin;
+- disabled the `X-Powered-By: Express` header, so responses no longer advertise the framework.
+
+Verified through Docker Compose: both containers healthy, SUCCESS + GUID, and neither header present.
+
+#### Terraform state
+
+Terraform's state (its record of everything it has built) is stored remotely in an S3 bucket, `ecs-fargate-cicd-tfstate-<account-id>`:
+
+- created **once with the AWS CLI, outside the Terraform stack**, so `terraform destroy` can never delete it;
+- **versioned** (any earlier state can be restored), **encrypted** (AES-256) and **blocked from public access**;
+- tagged `Project`, `Environment`, `Owner` and `ManagedBy=manual`;
+- locked during every run with Terraform's **native S3 lock file** (`use_lockfile = true`, Terraform ≥ 1.10, no DynamoDB table needed).
+
+The bucket name contains the AWS account ID, so it is not committed. It lives in a git-ignored `terraform/backend.hcl`, and `terraform/backend.hcl.example` shows the format:
 
 ```bash
-sudo mysql target_wordpress_db < wordpress_backup.sql
+cd terraform
+cp backend.hcl.example backend.hcl        # put your account ID in it
+terraform init -backend-config=backend.hcl
 ```
 
----
+![Phase 3 – terraform init with the S3 backend](docs/screenshots/phase-03-terraform/phase-03-step-1-terraform-init.png)
 
-# Migration Validation
+#### Terraform files (Part A)
 
-Connected to MySQL:
+| File | Defines | Why |
+|---|---|---|
+| `providers.tf` | Terraform ≥ 1.10, AWS provider `~> 6.53` (locked at 6.74.0 in `.terraform.lock.hcl`), S3 backend with locking, default tags | Remote, versioned, locked state; every resource tagged `Project` / `Environment` / `Owner` / `ManagedBy` automatically |
+| `variables.tf` / `terraform.tfvars` | Inputs and their values (region, names, CIDR ranges, subnets) | One place for settings; no secrets committed |
+| `vpc.tf` | VPC `10.0.0.0/16`, public subnets in us-east-1a and us-east-1b, Internet Gateway, route table | Two Availability Zones (required by the ALB); **no NAT Gateway**, to avoid an hourly charge |
+| `security-groups.tf` | `alb-sg` (HTTP from the internet; out only to the tasks), `tasks-sg` (80/8080 **only from the ALB**; out only on 443) | The load balancer is the only way in; least-privilege rules in both directions |
+| `ecr.tf` | `ecs-fargate-cicd-frontend` and `ecs-fargate-cicd-backend` repositories | Immutable tags, scan on push, encryption, lifecycle policy keeping the last 10 images |
+| `iam.tf` | `ecs-fargate-cicd-task-execution-role` with `AmazonECSTaskExecutionRolePolicy` | Lets ECS pull images and write logs; trust limited to `ecs-tasks.amazonaws.com` **and my own account** (`aws:SourceAccount`); no task role, because the app calls no AWS APIs |
+| `outputs.tf` | VPC, subnet, security group, ECR and role identifiers (Part B adds the app URL, cluster and service names, and the deployed image tag) | Values for Part B and the Jenkins pipeline |
+
+#### Seeding ECR with SHA-tagged images
+
+ECS services pull their image the moment they are created, so the repositories were created first with a targeted apply, then both images were built from a clean commit, tagged with the **short Git SHA** and pushed:
 
 ```bash
-sudo mysql
+terraform apply -target='aws_ecr_repository.app' -target='aws_ecr_lifecycle_policy.app'
+
+GIT_SHA=$(git rev-parse --short HEAD)
+REGISTRY="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com"
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$REGISTRY"
+
+docker build --pull --platform linux/amd64 --provenance=false --sbom=false \
+  -t "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA" ./backend
+docker push "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA"      # same for the frontend
 ```
 
-Selected the target database:
+- `--platform linux/amd64` matches Fargate's default CPU architecture.
+- `--provenance=false --sbom=false` makes each tag a single plain image, so ECR's free basic scanning can scan it (see "Problems I solved").
 
-```sql
-USE target_wordpress_db;
+Both repositories hold exactly one image, tagged `3b09e6e` (compressed sizes: backend 67.0 MB, frontend 30.5 MB):
+
+![Phase 3 – SHA-tagged images in ECR](docs/screenshots/phase-03-terraform/phase-03-step-5-ecr-images.png)
+
+#### Vulnerability scanning and remediation
+
+ECR scanned every pushed image. The first images (`b2fb9b5`) had **29 critical/high findings**, all in base-image packages: nginx 1.30.6, plus openssl, zlib, libxml2 and libxslt in Alpine. The fix:
+
+- upgraded the frontend to **`nginx:1.30.7-alpine`**, the stable security release;
+- added `RUN apk upgrade --no-cache` to the runtime stage of both images, installing the latest Alpine security patches.
+
+The rebuilt images (`3b09e6e`) have **0 critical/high findings**. The images grew by a few MB for the patched packages.
+
+ECR scan results before (`b2fb9b5`) and after (`3b09e6e`) the fix. The backend's empty result means no findings; the frontend's single MEDIUM is the accepted risk below.
+
+![Phase 3 – ECR scan before and after remediation](docs/screenshots/phase-03-terraform/phase-03-step-5-ecr-scan-before-after.png)
+
+**Accepted risk:** CVE-2026-132779 (MEDIUM) in nginx 1.30.7. No fixed stable release was available at scan time (2026-12-01). It only affects servers configured with TLS 1.3 early data (`ssl_early_data on`). This nginx serves plain HTTP on port 80 behind the ALB with no TLS configuration at all (`grep -n "ssl\|listen" frontend/nginx.conf` shows only `listen 80;`), so the vulnerable code path is unreachable. ECR rescans every push, so it will be rechecked on each build.
+
+**Trade-off:** `apk upgrade` means builds on different days can contain slightly different package versions. Every build is still captured as an immutable, SHA-tagged image and scanned on push, so what is deployed never changes silently. The fully reproducible alternative is to bump pinned base-image versions regularly with a tool such as Dependabot or Renovate.
+
+#### Apply and verify
+
+The plan was saved and the exact reviewed plan was applied:
+
+```bash
+terraform plan -out=tfplan      # reviewed: Plan: 17 to add, 0 to change, 0 to destroy
+terraform apply tfplan          # applies exactly the saved plan
+rm tfplan                       # plan files can contain sensitive values
+terraform plan                  # No changes. Your infrastructure matches the configuration.
 ```
 
-Displayed tables:
+Part A manages 21 resources: 4 ECR (created first with `-target`), then 17 for the network, firewalls and IAM role. A follow-up plan shows no drift between the code and AWS.
 
-```sql
-SHOW TABLES;
+![Phase 3 – terraform apply complete](docs/screenshots/phase-03-terraform/phase-03-step-6-terraform-apply.png)
+
+The VPC resource map shows the network built by `vpc.tf`: two public subnets in two Availability Zones, both associated with `ecs-fargate-cicd-public-rt`, which routes `0.0.0.0/0` to the Internet Gateway. The unnamed route table is the VPC's automatic main route table: it has only the local route and no subnets use it, so a subnet added without an explicit association would get no internet route (a safe default).
+
+![Phase 3 – VPC resource map](docs/screenshots/phase-03-terraform/phase-03-step-6-vpc-resource-map.png)
+
+#### What exists after Part A
+
+| Resource | Cost |
+|---|---|
+| S3 state bucket (kept permanently) | Fractions of a cent per month |
+| VPC, subnets, Internet Gateway, route table, security groups, IAM role | Free |
+| ECR repositories with one image each | About $0.01 per month |
+
+Nothing in Part A is billed by the hour. It is still destroyed at the end of every session together with Part B, and rebuilt from code at the start of the next (see the teardown routine below).
+
+### Part B – Run the app
+
+#### Cost control: full teardown after every session
+
+Only three things in Part B are billed by the hour: the Application Load Balancer, the running Fargate tasks, and the public IPv4 addresses they use. To pay nothing between working sessions, **everything Terraform manages is destroyed at the end of each session**, including the VPC, ECR repositories and images. Only the S3 state bucket (created outside Terraform, fractions of a cent per month) persists.
+
+Each session therefore starts by rebuilding from code:
+
+```bash
+# 1. Recreate the image repositories first (ECS needs images before services can start)
+terraform apply -target='aws_ecr_repository.app' -target='aws_ecr_lifecycle_policy.app'
+
+# 2. Rebuild both images from the current commit, push them, check the scans
+#    (REGISTRY and docker login are set as in "Seeding ECR with SHA-tagged images" above)
+GIT_SHA=$(git rev-parse --short HEAD)
+docker build --pull --platform linux/amd64 --provenance=false --sbom=false \
+  -t "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA" ./backend      # same for the frontend
+docker push "$REGISTRY/ecs-fargate-cicd-backend:$GIT_SHA"
+
+# 3. Apply everything else, deploying that exact image tag
+terraform plan -var="image_tag=$GIT_SHA" -out=tfplan
+terraform apply tfplan
 ```
 
-Successfully restored the following WordPress tables:
+And ends with a reviewed destroy plan plus a check that nothing billable remains:
 
-* wp_commentmeta
-* wp_comments
-* wp_links
-* wp_options
-* wp_postmeta
-* wp_posts
-* wp_term_relationships
-* wp_term_taxonomy
-* wp_termmeta
-* wp_terms
-* wp_usermeta
-* wp_users
-
-A total of 12 WordPress tables were successfully restored.
-
----
-
-# Application Migration
-
-After restoring the database, Apache, PHP, and WordPress were installed on the target EC2 instance to prepare for application validation and user acceptance testing (UAT).
-
-This step simulates how organizations verify that applications function correctly after migration before performing a production cutover.
-
----
-
-# Key Concepts Learned
-
-* EC2 provisioning and management
-* Linux administration
-* SSH connectivity
-* IAM role-based authentication
-* MySQL backup and recovery
-* Amazon S3 object storage
-* Database migration workflows
-* Data validation techniques
-* Application migration concepts
-* User Acceptance Testing (UAT)
-
----
-
-# Project Workflow
-
-```
-Source EC2
-(Ubuntu + WordPress + MySQL)
-            │
-            ▼
-mysqldump
-            │
-            ▼
-wordpress_backup.sql
-            │
-            ▼
-Amazon S3
-            │
-            ▼
-Target EC2
-(Ubuntu + MySQL)
-            │
-            ▼
-target_wordpress_db
-            │
-            ▼
-Validation
-            │
-            ▼
-Application Testing
+```bash
+terraform plan -destroy -var="image_tag=$GIT_SHA" -out=tfdestroy   # review: N to destroy
+terraform apply tfdestroy
+aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --output text   # must print nothing
 ```
 
+**Trade-off:** each session spends about 10–15 minutes rebuilding and rescanning images, and resource IDs change every time. In return, the idle cost is effectively $0, and every session proves the whole environment can be rebuilt from code.
+
+Approximate cost while running (us-east-1, checked 2026-12-02): Fargate 2 × (0.5 vCPU + 1 GB) ≈ $0.049/h, ALB ≈ $0.03/h, 4 public IPv4 addresses ≈ $0.02/h, **≈ $0.10/hour in total**. ALB partial hours are billed as full hours.
+
+#### Terraform files (Part B)
+
+| File | Defines | Why |
+|---|---|---|
+| `alb.tf` | Internet-facing ALB `ecs-fargate-cicd-alb` in both public subnets; target groups `ecs-fargate-cicd-frontend-tg` (port 80, health check `/`) and `ecs-fargate-cicd-backend-tg` (port 8080, health check `/api/health`); HTTP listener on port 80 forwarding to the frontend, with a rule sending `/api/*` to the backend | One public entry point; path-based routing keeps the browser on a single origin (no CORS); `ip` targets because each Fargate task has its own network interface; 30-second deregistration delay for fast deployments; invalid HTTP headers dropped |
+| `cloudwatch.tf` | Log groups `/ecs/ecs-fargate-cicd-frontend` and `/ecs/ecs-fargate-cicd-backend`, 7-day retention (`log_retention_days` variable) | Fargate tasks are disposable, so container output is shipped to CloudWatch Logs; created by Terraform so the execution role never needs `logs:CreateLogGroup`, retention is capped (ECS-created groups keep logs forever) and `destroy` leaves nothing behind |
+| `ecs.tf` | Cluster `ecs-fargate-cicd-cluster`; Fargate task definitions `ecs-fargate-cicd-frontend` / `-backend` (0.5 vCPU, 1 GB, `awsvpc`, `X86_64`, image tag from the `image_tag` variable, logs to CloudWatch); services `ecs-fargate-cicd-frontend-service` / `-backend-service` attached to their ALB target groups | Exact SHA-tagged images (`latest` is rejected by variable validation); rolling deployments (100% / 200%) with the circuit breaker and automatic rollback; `apply` waits for steady state, so "Apply complete" means the tasks are healthy; public IPs instead of a NAT Gateway, with inbound still ALB-only; Container Insights off to avoid paid metrics |
+| `autoscaling.tf` | One scalable target and one target-tracking policy per service: 1 to 4 tasks, keeping `ECSServiceAverageCPUUtilization` near 50% (`autoscaling_*` variables) | Pay for one task when quiet and get up to four under load, automatically; scale out fast (60 s cooldown) and in cautiously (300 s) to avoid flapping; AWS manages the alarms; a variable validation ensures max ≥ min |
+
+**Known limitation:** HTTP only. HTTPS needs a domain name and an ACM certificate, which are outside this project's scope.
+
+#### Apply and verify (Part B)
+
+Part B was planned against the SHA-tagged images already in ECR (`3b09e6e`; later commits changed only Terraform and docs, not the app):
+
+```bash
+terraform plan -var="image_tag=3b09e6e" -out=tfplan   # reviewed: Plan: 16 to add, 0 to change, 0 to destroy
+terraform apply tfplan                                 # waits until both services are running and healthy
+rm tfplan
+terraform plan -var="image_tag=3b09e6e"                # No changes. Your infrastructure matches the configuration.
+```
+
+Part B adds 16 resources to Part A's 21 (37 in total). Because the ECS services use `wait_for_steady_state`, `Apply complete!` is printed only after both services have healthy tasks registered with the load balancer. New outputs give the app URL, cluster and service names (used later by Jenkins) and the deployed image tag.
+
+![Phase 3 – Part B terraform apply](docs/screenshots/phase-03-terraform/phase-03-step-11-terraform-apply.png)
+
+Smoke test through the load balancer:
+
+```bash
+APP_URL=$(terraform output -raw app_url)
+curl -s "$APP_URL/api/guid" | jq      # {"message":"SUCCESS","guid":"..."}  (backend, via the /api/* rule)
+curl -s "$APP_URL/api/health" | jq    # {"status":"ok"}
+curl -s -o /dev/null -w "%{http_code}\n" "$APP_URL/"   # 200  (frontend, via the default action)
+```
+
+#### Validation on AWS
+
+The app answers through the load balancer: **SUCCESS** plus a new GUID on every click, served entirely by ECS Fargate.
+
+![Phase 3 – SUCCESS + GUID through the ALB](docs/screenshots/phase-03-terraform/phase-03-step-12-alb-success-guid.png)
+
+The ALB resource map shows the routing built by `alb.tf`: listener HTTP:80, the `/api/*` rule to the backend target group, the default action to the frontend target group, and one healthy Fargate task (a private `10.0.x.x` IP) in each.
+
+![Phase 3 – ALB resource map](docs/screenshots/phase-03-terraform/phase-03-step-12-alb-resource-map.png)
+
+Both services are ACTIVE with 1/1 tasks running and their rollouts COMPLETED, both target groups are healthy, and each service has a 1–4 task scalable target with a 50% CPU target-tracking policy:
+
+![Phase 3 – ECS services, target health and Auto Scaling](docs/screenshots/phase-03-terraform/phase-03-step-12-ecs-services-scaling.png)
+
+Container output reaches CloudWatch Logs as JSON lines, including my requests and the ALB health checks every 15 seconds:
+
+![Phase 3 – backend logs in CloudWatch](docs/screenshots/phase-03-terraform/phase-03-step-12-cloudwatch-logs.png)
+
+#### Teardown
+
+At the end of the session, all 37 resources were destroyed from a reviewed destroy plan, and the checks confirm nothing billable remains (only the S3 state bucket and the budget, both created outside Terraform):
+
+```bash
+terraform plan -destroy -var="image_tag=3b09e6e" -out=tfdestroy   # reviewed: Plan: 0 to add, 0 to change, 37 to destroy
+terraform apply tfdestroy && rm tfdestroy
+terraform state list | wc -l                                        # 0
+aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --output text   # (empty)
+```
+
+![Phase 3 – terraform destroy complete](docs/screenshots/phase-03-terraform/phase-03-step-12-terraform-destroy.png)
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `ScanNotFoundException` right after pushing; ECR showed 3 items for one push | Docker's builder adds provenance attestations by default, so the tag pointed to an image *index* (confirmed by its media type), which ECR basic scanning doesn't scan | Deleted the seed images (immutable tags can't be overwritten), rebuilt with `--provenance=false --sbom=false` so each tag is one plain image; the scan then completed |
+| ECR scan found **29 critical/high CVEs** (backend 1 critical/6 high, frontend 6 critical/16 high) | Outdated base-image packages: nginx 1.30.6, plus openssl, zlib, libxml2 and libxslt in Alpine | Triaged by package; upgraded to nginx 1.30.7 and added `apk upgrade --no-cache` to the runtime stages. Rescan: **0 critical/high**, 1 medium documented as an accepted risk |
+| Pasted commands left the terminal at a `>` prompt and nothing ran | Several multi-line commands were pasted at once, leaving a quote unclosed, so bash waited for more input | Pressed Ctrl+C, then pasted one command at a time |
+| `terraform plan` showed `8 to add` instead of the expected `12` after adding `ecs.tf` | The plan ran while the file was only partly saved in VS Code (a ● on the tab), so Terraform read an incomplete file | Saved the file, confirmed it held all 3 resource blocks (`grep -c '^resource "'`), and re-ran the plan: `12 to add`. Now I check that every tab shows × before planning |
+| Saved plan files named `tfplan` / `tfdestroy` were not covered by `.gitignore` | The existing `*.tfplan` pattern only matches names *ending* in `.tfplan` | Added `tfplan` and `tfdestroy` to `.gitignore` and proved it with `git check-ignore -v` |
+
 ---
 
-# Future Improvements
+## Phase 4 – Jenkins Master Setup
 
-* Infrastructure as Code with Terraform
-* Automated backups using AWS Backup
-* Database migration using AWS DMS
-* CI/CD integration with Jenkins
-* Containerization with Docker
-* Kubernetes deployment with Amazon EKS
-* Multi-AZ architecture for high availability
-* Monitoring with CloudWatch
-* DNS management with Route 53
+**Goal:** build a secure, keyless Jenkins server that GitHub can trigger on every push, ready for the pipeline in Phase 5.
+
+Jenkins runs on one EC2 instance (`ecs-fargate-cicd-jenkins`, t3.medium) in the **default VPC**, deliberately outside the Terraform stack: the app environment is destroyed after every session, while Jenkins keeps its configuration on its own disk.
+
+### Cost control: Jenkins between sessions
+
+| Option | Idle cost / month | Chosen |
+|---|---|---|
+| Stop the instance, keep an Elastic IP | ≈ $6.05 (disk + idle IP) | |
+| **Stop the instance, no Elastic IP** | **≈ $2.40 (30 GB gp3 disk only)** | ✅ |
+| Terminate and rebuild every session | $0, but 30–45 min of rebuild per session | |
+
+- The instance is **stopped** at the end of every session. Its auto-assigned public IP is released, so no IP is billed while it's idle. The GitHub webhook URL is updated at the start of each session.
+- An Elastic IP will be allocated only for the Phase 8 review window, when reviewers need a stable URL.
+- The instance uses **standard** CPU-credit mode, so heavy builds slow down instead of adding unlimited-mode charges.
+- Running cost: t3.medium $0.0416/h + public IPv4 $0.005/h ≈ **$0.05/hour** (us-east-1, checked 2026-12-06).
+
+### Jenkins IAM role (least privilege, no access keys)
+
+Jenkins gets its own identity: `ecs-fargate-cicd-jenkins-role`, attached to the EC2 instance through the instance profile `ecs-fargate-cicd-jenkins-profile`. The server receives short-lived, automatically rotated credentials from the instance metadata service, so **no AWS access keys are stored in Jenkins**.
+
+| Pipeline need | Allowed actions | Scope |
+|---|---|---|
+| Log in to ECR | `ecr:GetAuthorizationToken` | `*` (required by AWS) |
+| Push images, skip existing immutable tags, check scans | ECR layer upload/download, `PutImage`, `DescribeImages`, `DescribeImageScanFindings` | The two project repositories only |
+| Register task definitions | `ecs:RegisterTaskDefinition`, `ecs:DescribeTaskDefinition` | `*` (no resource-level support) |
+| Deploy and wait for stability | `ecs:UpdateService`, `ecs:DescribeServices` | The two project services only |
+| Hand the execution role to ECS | `iam:PassRole` | Only `ecs-fargate-cicd-task-execution-role`, only to `ecs-tasks.amazonaws.com` |
+
+The policy lives in `jenkins/iam/` as a template; the account ID is filled in at apply time with `envsubst`, so it is never committed:
+
+```bash
+export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+envsubst '$ACCOUNT_ID' < jenkins/iam/jenkins-permissions-policy.json.tpl > /tmp/jenkins-permissions-policy.json
+aws iam create-role --role-name ecs-fargate-cicd-jenkins-role --assume-role-policy-document file://jenkins/iam/jenkins-trust-policy.json ...
+aws iam put-role-policy --role-name ecs-fargate-cicd-jenkins-role --policy-name ecs-fargate-cicd-jenkins-policy --policy-document file:///tmp/jenkins-permissions-policy.json
+aws iam create-instance-profile --instance-profile-name ecs-fargate-cicd-jenkins-profile ...
+aws iam add-role-to-instance-profile --instance-profile-name ecs-fargate-cicd-jenkins-profile --role-name ecs-fargate-cicd-jenkins-role
+```
+
+The IAM policy simulator proves the boundaries: deploying the services and passing the execution role are **allowed**, while deleting a service or passing any other role is an **implicit deny**. Passing an arbitrary role would let a compromised Jenkins escalate its own privileges, so that path is closed.
+
+![Phase 4 – Jenkins role least privilege proven with the policy simulator](docs/screenshots/phase-04-jenkins-setup/phase-04-step-1-iam-least-privilege.png)
+
+### Jenkins security group
+
+`ecs-fargate-cicd-jenkins-sg` (default VPC, `ManagedBy=manual`) allows only what Jenkins needs, in both directions:
+
+| Direction | Port | Source / destination | Why |
+|---|---|---|---|
+| Inbound | 22 (SSH) | My IP only (`/32`) | Server administration from WSL |
+| Inbound | 8080 | My IP only (`/32`) | Jenkins web UI |
+| Inbound | 8080 | GitHub's webhook ranges (IPv4, from `api.github.com/meta`) | GitHub notifies Jenkins of each push |
+| Outbound | 443 | Anywhere | GitHub, ECR, ECS, Jenkins plugins, Docker Hub |
+| Outbound | 80 | Anywhere | Ubuntu package mirrors |
+
+AWS's default "allow all outbound" rule was removed. DNS, the instance metadata service (role credentials) and time sync are never filtered by security groups, so they keep working.
+
+GitHub's ranges are read live from its API and turned into rules with `jq`:
+
+```bash
+GH_PERMS=$(curl -s https://api.github.com/meta | jq -c '[{IpProtocol:"tcp",FromPort:8080,ToPort:8080,IpRanges:[.hooks[] | select(contains(":") | not) | {CidrIp:., Description:"GitHub webhooks"}]}]')
+aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --ip-permissions "$GH_PERMS"
+```
+
+Because my home IP can change between sessions, each session starts by checking it (`curl -s https://checkip.amazonaws.com`) and updating the two "my IP" rules if needed. In production, port 22 would be closed in favour of AWS Systems Manager Session Manager, with Jenkins in a private subnet behind a VPN.
+
+![Phase 4 – Jenkins security group rules](docs/screenshots/phase-04-jenkins-setup/phase-04-step-2-jenkins-sg-rules.png)
+
+### Jenkins EC2 instance
+
+| Setting | Value | Why |
+|---|---|---|
+| Name / type | `ecs-fargate-cicd-jenkins`, t3.medium (2 vCPU, 4 GiB) | Enough memory for Jenkins plus Docker image builds |
+| Image | Official Ubuntu Server 26.04 LTS, resolved at launch from Canonical's SSM parameter | Always the newest patched AMI; same Ubuntu release as my WSL |
+| Network | Default VPC, us-east-1a, `ecs-fargate-cicd-jenkins-sg`, auto-assigned public IP | Separate from the app VPC that is destroyed every session; no idle IP charge when stopped |
+| Identity | Instance profile `ecs-fargate-cicd-jenkins-profile` | Keyless AWS access with the least-privilege role |
+| Metadata | IMDSv2 required, hop limit 1 | Blocks credential theft through the metadata service (SSRF) |
+| CPU credits | Standard | No unlimited-mode surplus charges during heavy builds |
+| Disk | 30 GiB gp3, **encrypted**, tagged `ecs-fargate-cicd-jenkins-root-volume` | Room for Docker layers; encryption at rest |
+| SSH key | `ecs-fargate-cicd-jenkins-key` (ED25519), generated in WSL; only the public key was imported | The private key never left my laptop and lives outside the repo |
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/ecs-fargate-cicd-jenkins-key -C "ecs-fargate-cicd-jenkins"
+aws ec2 import-key-pair --key-name ecs-fargate-cicd-jenkins-key --public-key-material fileb://$HOME/.ssh/ecs-fargate-cicd-jenkins-key.pub ...
+aws ec2 run-instances \
+  --image-id resolve:ssm:/aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id \
+  --instance-type t3.medium --key-name ecs-fargate-cicd-jenkins-key \
+  --subnet-id "$SUBNET_ID" --security-group-ids "$SG_ID" \
+  --iam-instance-profile Name=ecs-fargate-cicd-jenkins-profile \
+  --credit-specification CpuCredits=standard \
+  --metadata-options HttpTokens=required,HttpEndpoint=enabled,HttpPutResponseHopLimit=1 \
+  --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":30,"VolumeType":"gp3","Encrypted":true}}]' ...
+```
+
+![Phase 4 – Jenkins instance settings](docs/screenshots/phase-04-jenkins-setup/phase-04-step-3-jenkins-instance.png)
+
+### Jenkins toolchain
+
+Installed on `ecs-fargate-cicd-jenkins` so the pipeline can repeat the Phase 3 build-and-deploy routine:
+
+| Tool | Version | Source | Used for |
+|---|---|---|---|
+| Java (OpenJDK JRE) | 21.0.13 | Ubuntu archive (`openjdk-21-jre`) | Runs Jenkins (Java 21+ required) |
+| Jenkins LTS | 2.580.3 | Signed Jenkins apt repository (`debian-stable`) | CI/CD server, runs as the `jenkins` user under systemd |
+| Docker + buildx | 29.1.3 / 0.30.1 | Ubuntu archive (`docker.io`, `docker-buildx`) | `docker build --provenance=false --sbom=false` (decision 16) |
+| Git | 2.53.0 | Ubuntu archive | Checkout stage |
+| AWS CLI | 2.43.3 | Official AWS installer | ECR login, push, ECS deploy |
+
+- Java was installed **before** Jenkins, as the Jenkins documentation recommends.
+- `jenkins` is in the `docker` group so builds run without `sudo`. **Trade-off:** `docker` group membership is root-equivalent on the host; acceptable for a single-purpose build server reachable only by me and GitHub. Production options are rootless Docker or isolated build agents.
+- Docker and Jenkins are `systemctl enable`d, so they come back automatically after each stop/start.
+- **Keyless AWS access verified as the `jenkins` user:** `aws sts get-caller-identity` returns the `ecs-fargate-cicd-jenkins-role`, `aws configure list` shows credential type `iam-role` from `imds`, and `aws ecr describe-repositories` is **AccessDenied** (not granted), proving least privilege from the server itself.
+
+![Phase 4 – Jenkins toolchain and keyless role](docs/screenshots/phase-04-jenkins-setup/phase-04-step-4-jenkins-toolchain.png)
+
+### Jenkins first-time setup
+
+- **Unlocked** with the one-time password from `/var/lib/jenkins/secrets/initialAdminPassword`, read over SSH (root-only file, deleted by Jenkins after setup). This prevents anyone who finds the page from claiming the server first.
+- **Suggested plugins** installed, including Pipeline, Git, GitHub (webhook trigger), GitHub Branch Source, Credentials and Matrix Authorization Strategy (per-user permissions for the read-only reviewer).
+- **Admin user** `wjdvs-admin` (non-default username; long unique password kept in a password manager, never shared). Self sign-up is disabled; reviewers get their own read-only account.
+- Because the public IP changes every session (no Elastic IP), the Jenkins URL is refreshed at the start of each session together with the GitHub webhook.
+
+```bash
+ssh -i ~/.ssh/ecs-fargate-cicd-jenkins-key ubuntu@"$JENKINS_IP" 'sudo test -f /var/lib/jenkins/secrets/initialAdminPassword && echo "unlock file still there" || echo "unlock file removed"'
+# unlock file removed
+```
+
+![Phase 4 – Jenkins dashboard after setup](docs/screenshots/phase-04-jenkins-setup/phase-04-step-5-jenkins-dashboard.png)
+
+### GitHub access: read-only fine-grained token
+
+The repository is private, so Jenkins clones it with a **fine-grained personal access token** limited to exactly what the Checkout stage needs:
+
+| Setting | Value |
+|---|---|
+| Token | `ecs-fargate-cicd-jenkins-read`, expires after 60 days |
+| Repository access | Only `WJDVS/aws-ecs-fargate-cicd` |
+| Permissions | Contents: **read-only**, Metadata: read-only; everything else **no access** |
+| Stored as | Jenkins credential `github-pat` (Username with password), encrypted on disk, masked in logs |
+
+- The webhook is created by hand (not by Jenkins), so the token never needs admin or write rights.
+- Verified with Jenkins's Git connection check: without the credential the private repository is refused (*Authentication failed*); with `github-pat` the check passes.
+- The value is never written to a file, terminal or screenshot; `credentials.xml` stores it encrypted (`{…}`).
+- Alternative considered: a read-only **deploy key** (SSH, single repository, no expiry). The fine-grained token was chosen for HTTPS on port 443 and a built-in expiry.
+
+![Phase 4 – fine-grained GitHub token permissions](docs/screenshots/phase-04-jenkins-setup/phase-04-step-6-github-token-permissions.png)
+
+![Phase 4 – token stored as a Jenkins credential](docs/screenshots/phase-04-jenkins-setup/phase-04-step-6-jenkins-credential.png)
+
+### Read-only reviewer account (matrix-based security)
+
+Reviewers get their own login; the admin account is never shared. Authorization moved from "logged-in users can do anything" to **matrix-based security** (Matrix Authorization Strategy plugin):
+
+| User | Permissions | Result |
+|---|---|---|
+| `wjdvs-admin` | Overall/Administer | Full control (me only) |
+| `reviewer` | Overall/Read, Job/Read, View/Read | Sees jobs, build history and console logs; cannot build, configure, browse workspaces, see credentials or manage Jenkins |
+| Anonymous / Authenticated Users | None | Only the login page; no permission just for being logged in |
+
+Verified as `reviewer` in a private browser window: no New Item / Build Now / Configure, and `/manage/` returns *Access Denied* ("reviewer is missing a permission, one of Overall/Manage, Overall/Administer is required"). The admin row was added **before** saving to avoid locking out administration; break-glass recovery is editing `config.xml` over SSH.
+
+The server-side check is the source of truth, not the UI: it confirms exactly one administrator, three read permissions for the reviewer and **no** `anonymous` entries.
+
+```bash
+sudo grep -oE "<permission>USER:[^<]+</permission>" /var/lib/jenkins/config.xml
+# USER:hudson.model.Hudson.Administer:wjdvs-admin
+# USER:hudson.model.Hudson.Read:reviewer
+# USER:hudson.model.Item.Read:reviewer
+# USER:hudson.model.View.Read:reviewer
+sudo grep -c ":anonymous</permission>" /var/lib/jenkins/config.xml
+# 0
+```
+
+![Phase 4 – matrix-based authorization](docs/screenshots/phase-04-jenkins-setup/phase-04-step-7-matrix-authorization.png)
+
+![Phase 4 – reviewer denied access to Manage Jenkins](docs/screenshots/phase-04-jenkins-setup/phase-04-step-7-reviewer-access-denied.png)
+
+### GitHub webhook (push events, signed)
+
+GitHub notifies Jenkins the moment I push, instead of Jenkins polling every few minutes:
+
+| Setting | Value |
+|---|---|
+| Payload URL | `http://<jenkins-public-ip>:8080/github-webhook/` (trailing slash required) |
+| Content type | `application/json` |
+| Events | **Push only** (no pull-request builds, so forks can never run code on Jenkins once the repository is public) |
+| Secret | Random 64-hex value (`openssl rand -hex 32`), stored in Jenkins as the Secret-text credential `github-webhook-secret`; GitHub signs every payload (HMAC-SHA256) and Jenkins rejects unsigned or mis-signed requests |
+
+- **Two layers:** the security group only admits GitHub's webhook ranges (and my IP) on port 8080, and the shared secret proves each payload came from this repository.
+- Verified: the `ping` and a real `push` delivery both show **200** in GitHub's *Recent Deliveries*, and the Jenkins log shows the events arriving. Builds start once the pipeline job enables the GitHub hook trigger (Phase 5).
+- **Forged requests are refused:** sent from my own IP (allowed by the security group), a request with no signature and one with a fake signature both return **400**. Getting past the firewall is not enough without the secret.
+- **Session routine:** the instance has a new public IP after every start, so each session updates **Manage Jenkins → System → Jenkins URL** and the webhook's **Payload URL** (the secret stays the same).
+
+![Phase 4 – GitHub webhook deliveries](docs/screenshots/phase-04-jenkins-setup/phase-04-step-8-webhook-deliveries.png)
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Cost review found an Elastic IP I wasn't using | An unattached Elastic IP is billed every hour it stays allocated, even with nothing attached | Released it, scanned every region for others, and chose "stop the instance, no Elastic IP" (Option B) for Jenkins |
+| The Jenkins security group still allowed all outbound traffic after adding the 443/80 rules | AWS adds an "allow all" (`-1`) egress rule to every new group, and the command that revokes it hadn't been run | Ran the revoke, then confirmed with `describe-security-groups` that only 443 and 80 remain |
+| `$JENKINS_IP` was empty in commands run on the server | Shell variables exist only in the shell that set them; they don't travel over SSH | Run those commands from WSL (`ssh … ubuntu@"$JENKINS_IP" '…'`), where the variable is set |
+| A screenshot was missing from a commit; `git status` showed `??` | The image was saved after `git add`, so it was never staged | Added and committed it separately; now I save screenshots first and check `git status --short` before committing |
+| Jenkins couldn't clone: `403 Write access to repository not granted` | The fine-grained token had only the Metadata permission; GitHub's message says "write" but reading code needs **Contents** | Added Contents: read-only (still no write access); the Git connection check then passed |
+| Build failed: `couldn't find remote ref refs/heads/master` | Jenkins jobs default to `*/master`; this repository uses `main` | Set the Branch Specifier to `*/main` |
+| After enabling matrix security, `config.xml` still granted `Hudson.Administer` to `anonymous` | The Anonymous row in the matrix still had Administer ticked | Unticked it and saved; `grep -c ":anonymous</permission>"` now returns 0. The server file, not the UI, is the source of truth |
 
 ---
 
-# Skills Demonstrated
+## Phase 5 – Create & Push Jenkinsfile
 
-* AWS EC2
-* Amazon S3
-* IAM Roles
-* Ubuntu Linux
-* Apache
-* PHP
-* MySQL
-* WordPress
-* AWS CLI
-* SSH
-* Database Backup and Restore
-* Application Migration
-* Validation and Testing
+**Goal:** turn the Phase 3 build-and-deploy routine into a pipeline in Git (`jenkins/Jenkinsfile`) that Jenkins runs automatically on every push to `main`.
 
----
+### Deployment ownership: Terraform builds the platform, Jenkins deploys the app
 
-# Outcome
+Every setting needs exactly one owner; if two tools change it, they undo each other (drift). Once Jenkins deploys new images, a later `terraform apply` would otherwise switch the services back to the image Terraform knows about. Decision:
 
-Successfully simulated a lift-and-shift migration by exporting a WordPress database from a source EC2 instance, storing the backup in Amazon S3, restoring the database on a target EC2 instance, and validating that all WordPress tables and application data were successfully migrated.
+| Owner | Owns | How |
+|---|---|---|
+| Terraform | The platform: network, ALB, cluster, services, the **first** task-definition revision (created at bootstrap from `image_tag`) | `terraform apply` |
+| Jenkins | **Deployments:** new task-definition revisions with each commit's SHA-tagged images, and pointing the services at them | `register-task-definition` + `update-service` |
+| Application Auto Scaling | The number of running tasks | Target tracking at 50% CPU |
+
+In `terraform/ecs.tf` the services now ignore both attributes owned elsewhere:
+
+```hcl
+lifecycle {
+  ignore_changes = [desired_count, task_definition]
+}
+```
+
+- **Why not let Jenkins run Terraform?** Jenkins would need rights over every resource Terraform manages plus access to the state file. Keeping Terraform off Jenkins means its role stays the least-privilege one built in Phase 4 (register task definitions, update two services, pass one role).
+- **Trade-off:** Terraform no longer shows which image is live; ECS does (`describe-services`). The `deployed_image_tag` output now describes only the bootstrap tag.
+- Revisions registered by Jenkins aren't managed by Terraform, so they remain listed after `terraform destroy`. They are free and are superseded by new revisions in the next session.
+
+![Phase 5 – Terraform ignores task_definition so Jenkins owns deployments](docs/screenshots/phase-05-jenkinsfile/phase-05-step-0-deployment-ownership.png)
+
+### The pipeline: `jenkins/Jenkinsfile`
+
+The pipeline is written as code (a declarative Jenkinsfile) and lives in the repository next to the app, so it is versioned and reviewed like any other change. If the Jenkins server were lost, a new one would rebuild the same pipeline from Git.
+
+| Setting | Value | Why |
+|---|---|---|
+| `agent any` | The Jenkins server itself | Single-node setup; production would use separate build agents |
+| `disableConcurrentBuilds()` | One build at a time | Two deployments must never race each other |
+| `timeout(30 min)` | Builds are aborted after 30 minutes | A stuck build can't run (and bill) forever |
+| `buildDiscarder` | Keep the last 20 builds | Bounded disk use on the 30 GB volume |
+| `environment` | Region, name prefix, cluster | One place for shared values; **no account ID**, which is looked up at run time |
+
+Stages are added one at a time, and each is proven by a real run before the next is written.
+
+**Preflight** checks, before any build work:
+- the tools exist (Git, AWS CLI, Docker, buildx, jq);
+- Jenkins is running as `ecs-fargate-cicd-jenkins-role`. Only the role name is printed: the full ARN contains the account ID, and reviewers can read every console log;
+- both ECS services are `ACTIVE`, so a run against a torn-down stack fails in seconds with a clear message instead of halfway through a deployment.
+
+`jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
+
+### Pipeline job `ecs-fargate-cicd-pipeline`
+
+| Setting | Value | Why |
+|---|---|---|
+| Type | Pipeline (not Multibranch) | Builds one branch only; there is no pull-request or fork discovery to switch off |
+| Trigger | **GitHub hook trigger for GITScm polling** | The signed webhook from Phase 4 starts a build on every push |
+| Definition | Pipeline script from SCM: `https://github.com/WJDVS/aws-ecs-fargate-cicd.git`, credential `github-pat` | The Jenkinsfile is read from the repository, never typed into Jenkins |
+| Branch | `*/main` | Only pushes to `main`, which only I can make, are built. Once the repository is public, nobody else's code can run on Jenkins |
+| Script path | `jenkins/Jenkinsfile`, lightweight checkout | Jenkins fetches only the Jenkinsfile to read the pipeline, then checks out the commit |
+
+- The first build was started by hand (**Build Now**): Jenkins learns which repository and branch the job watches from its first run, and only then matches incoming webhooks to it.
+- The next push started a build on its own (*Started by GitHub push by WJDVS*), and Preflight passed: tools present, identity `ecs-fargate-cicd-jenkins-role`, both services `ACTIVE`.
+- The temporary `credential-check` job from Phase 4 was deleted.
+
+![Phase 5 – first webhook-triggered run: Preflight passed](docs/screenshots/phase-05-jenkinsfile/phase-05-step-2-first-run-preflight.png)
+
