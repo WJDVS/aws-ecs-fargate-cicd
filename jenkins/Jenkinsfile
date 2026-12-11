@@ -113,5 +113,73 @@ pipeline {
         '''
       }
     }
+
+    stage('Push') {
+      // Tags the local images with their ECR address, pushes them, then waits
+      // for ECR's vulnerability scan and blocks the build on CRITICAL or HIGH
+      // findings (decision 17).
+      // The ECR address contains the account ID, so command tracing is turned
+      // off for this whole stage and any error output is redacted before it is
+      // shown. ECR tags are immutable: a tag that already exists is skipped.
+      steps {
+        sh '''
+          set +x
+          set -eu
+
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          LOG=$(mktemp)
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true; rm -f "$LOG"' EXIT
+
+          # Run a command quietly; if it fails, show its output with the
+          # account ID replaced, then stop the build.
+          run_quiet() {
+            if ! "$@" >"$LOG" 2>&1; then
+              echo "FAILED: $1 $2"
+              sed "s/${ACCOUNT_ID}/<account-id>/g" "$LOG"
+              exit 1
+            fi
+          }
+
+          echo "== ECR login =="
+          run_quiet sh -c 'aws ecr get-login-password | docker login --username AWS --password-stdin "$1"' sh "$REGISTRY"
+          echo "Logged in to ECR (registry address not printed)"
+
+          echo "== Push =="
+          for APP in backend frontend; do
+            REPO="${PREFIX}-${APP}"
+            if aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$GIT_SHA" >/dev/null 2>&1; then
+              echo "$REPO:$GIT_SHA is already in ECR (tags are immutable): push skipped"
+            else
+              run_quiet docker tag "$REPO:$GIT_SHA" "$REGISTRY/$REPO:$GIT_SHA"
+              run_quiet docker push "$REGISTRY/$REPO:$GIT_SHA"
+              echo "$REPO:$GIT_SHA pushed"
+            fi
+          done
+
+          echo "== Scan gate (fail on CRITICAL or HIGH) =="
+          BLOCKED=0
+          for APP in backend frontend; do
+            REPO="${PREFIX}-${APP}"
+            run_quiet aws ecr wait image-scan-complete --repository-name "$REPO" --image-id imageTag="$GIT_SHA"
+            COUNTS=$(aws ecr describe-image-scan-findings --repository-name "$REPO" --image-id imageTag="$GIT_SHA" \
+              --query 'imageScanFindings.findingSeverityCounts' --output json)
+            COUNTS=${COUNTS:-null}   # the CLI prints nothing when there are no findings
+            CRITICAL=$(echo "$COUNTS" | jq '.CRITICAL // 0')
+            HIGH=$(echo "$COUNTS" | jq '.HIGH // 0')
+            echo "$REPO:$GIT_SHA findings: $(echo "$COUNTS" | jq -c '. // {}')"
+            if [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
+              echo "BLOCKED: $REPO:$GIT_SHA has $CRITICAL critical and $HIGH high findings"
+              BLOCKED=1
+            fi
+          done
+          if [ "$BLOCKED" -ne 0 ]; then
+            echo "Fix or triage the findings before this commit can be deployed."
+            exit 1
+          fi
+          echo "Scan gate passed: no critical or high findings"
+        '''
+      }
+    }
   }
 }

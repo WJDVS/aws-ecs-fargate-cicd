@@ -711,6 +711,14 @@ Stages are added one at a time, and each is proven by a real run before the next
 
 ![Phase 5 – Build stage: both images built and tagged with the commit SHA](docs/screenshots/phase-05-jenkinsfile/phase-05-step-4-build-images.png)
 
+**Push** sends both images to ECR and gates them on ECR's vulnerability scan:
+- the ECR address (`<account-id>.dkr.ecr.us-east-1.amazonaws.com`) is built at run time. Command tracing is off for the whole stage, and any error output is shown with the account ID replaced by `<account-id>`, so the address never appears in a log;
+- login uses `aws ecr get-login-password | docker login --password-stdin` (a 12-hour token from the instance role, never printed), and Jenkins logs out of ECR when the stage ends;
+- ECR tags are immutable, so a tag that already exists (for example when the same commit is built twice) is **skipped** instead of failing the build;
+- after the push, the stage waits for the scan and **fails the build if either image has CRITICAL or HIGH findings**, so a vulnerable image can never reach the deploy stages. MEDIUM and LOW findings are shown in the log for triage.
+
+![Phase 5 – Push stage: images pushed to ECR and the scan gate passed](docs/screenshots/phase-05-jenkinsfile/phase-05-step-5-push-scan-gate.png)
+
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
 ### Pipeline job `ecs-fargate-cicd-pipeline`
