@@ -117,7 +117,8 @@ pipeline {
     stage('Push') {
       // Tags the local images with their ECR address, pushes them, then waits
       // for ECR's vulnerability scan and blocks the build on CRITICAL or HIGH
-      // findings (decision 17).
+      // findings (decision 17). The stage polls for the scan result because
+      // the scan starts a few seconds after the push.
       // The ECR address contains the account ID, so command tracing is turned
       // off for this whole stage and any error output is redacted before it is
       // shown. ECR tags are immutable: a tag that already exists is skipped.
@@ -161,7 +162,27 @@ pipeline {
           BLOCKED=0
           for APP in backend frontend; do
             REPO="${PREFIX}-${APP}"
-            run_quiet aws ecr wait image-scan-complete --repository-name "$REPO" --image-id imageTag="$GIT_SHA"
+            # ECR starts the scan a few seconds after the push. Until then,
+            # describe-image-scan-findings answers ScanNotFoundException (the
+            # "aws ecr wait image-scan-complete" waiter gives up on that, and
+            # describe-images doesn't report basic-scan status). So poll the
+            # scan status itself: every 10 seconds, for up to 5 minutes.
+            STATUS=NONE
+            for i in $(seq 1 30); do
+              STATUS=$(aws ecr describe-image-scan-findings --repository-name "$REPO" --image-id imageTag="$GIT_SHA" \
+                --query 'imageScanStatus.status' --output text 2>/dev/null || echo NONE)
+              [ "$STATUS" = "COMPLETE" ] && break
+              if [ "$STATUS" = "FAILED" ] || [ "$STATUS" = "UNSUPPORTED_IMAGE" ]; then
+                echo "Scan $STATUS for $REPO:$GIT_SHA"
+                exit 1
+              fi
+              sleep 10
+            done
+            if [ "$STATUS" != "COMPLETE" ]; then
+              echo "Scan for $REPO:$GIT_SHA not complete after 5 minutes (status: $STATUS)"
+              exit 1
+            fi
+            echo "$REPO:$GIT_SHA scan complete after about $(( (i - 1) * 10 )) seconds of waiting"
             COUNTS=$(aws ecr describe-image-scan-findings --repository-name "$REPO" --image-id imageTag="$GIT_SHA" \
               --query 'imageScanFindings.findingSeverityCounts' --output json)
             COUNTS=${COUNTS:-null}   # the CLI prints nothing when there are no findings
