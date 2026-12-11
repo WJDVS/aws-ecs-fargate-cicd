@@ -202,5 +202,85 @@ pipeline {
         '''
       }
     }
+
+    stage('Register') {
+      // Registers a new task-definition revision per app that is identical to
+      // the latest one except for the image, which becomes this commit's tag.
+      // CPU, memory, ports, logging and the execution role are copied, so they
+      // stay owned by Terraform. Nothing is deployed yet: the services keep
+      // running their current revision until the Deploy stage.
+      // If the latest revision already uses this exact image (a re-run of the
+      // same commit), it is reused instead of registering a duplicate.
+      // Logging rules as in Push: ARNs and image URIs contain the account ID.
+      steps {
+        sh '''
+          set +x
+          set -eu
+
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          LOG=$(mktemp)
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$LOG" "$WORK"' EXIT
+          mkdir -p .pipeline   # hands the new revisions to the Deploy stage
+
+          # Run a command and keep its output in a file; if it fails, show the
+          # error with the account ID replaced, then stop the build.
+          run_to() {
+            OUT=$1
+            shift
+            if ! "$@" >"$OUT" 2>"$LOG"; then
+              echo "FAILED: $1 $2"
+              sed "s/${ACCOUNT_ID}/<account-id>/g" "$LOG"
+              exit 1
+            fi
+          }
+
+          for APP in backend frontend; do
+            FAMILY="${PREFIX}-${APP}"
+            IMAGE="${REGISTRY}/${FAMILY}:${GIT_SHA}"
+
+            # Latest ACTIVE revision of the family
+            run_to "$WORK/current.json" aws ecs describe-task-definition --task-definition "$FAMILY" --output json
+            CURRENT_REV=$(jq -r '.taskDefinition.revision' "$WORK/current.json")
+            CURRENT_IMAGE=$(jq -r --arg APP "$APP" \
+              '.taskDefinition.containerDefinitions[] | select(.name == $APP) | .image' "$WORK/current.json")
+
+            if [ "$CURRENT_IMAGE" = "$IMAGE" ]; then
+              echo "$FAMILY:$CURRENT_REV already uses image tag $GIT_SHA: registration skipped"
+              echo "$FAMILY:$CURRENT_REV" > ".pipeline/${APP}.taskdef"
+              continue
+            fi
+
+            # Copy the revision, swap the image, drop the read-only fields
+            # that describe-task-definition returns but register does not accept
+            jq --arg APP "$APP" --arg IMAGE "$IMAGE" '
+              .taskDefinition
+              | .containerDefinitions |= map(if .name == $APP then .image = $IMAGE else . end)
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                    .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+            ' "$WORK/current.json" > "$WORK/new.json"
+
+            # Safety check: exactly the image changed
+            NEW_IMAGE=$(jq -r --arg APP "$APP" \
+              '.containerDefinitions[] | select(.name == $APP) | .image' "$WORK/new.json")
+            if [ "$NEW_IMAGE" != "$IMAGE" ]; then
+              echo "Image swap failed for $FAMILY (expected a container named $APP)"
+              exit 1
+            fi
+
+            run_to "$WORK/registered.txt" aws ecs register-task-definition \
+              --cli-input-json "file://$WORK/new.json" \
+              --query 'taskDefinition.revision' --output text
+            NEW_REV=$(cat "$WORK/registered.txt")
+            echo "Registered $FAMILY:$NEW_REV (was $FAMILY:$CURRENT_REV), image tag $GIT_SHA"
+            echo "$FAMILY:$NEW_REV" > ".pipeline/${APP}.taskdef"
+          done
+
+          echo "== Revisions for the Deploy stage =="
+          cat .pipeline/backend.taskdef .pipeline/frontend.taskdef
+        '''
+      }
+    }
   }
 }

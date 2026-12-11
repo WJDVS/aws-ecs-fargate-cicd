@@ -719,6 +719,19 @@ Stages are added one at a time, and each is proven by a real run before the next
 
 ![Phase 5 – Push stage: images pushed to ECR and the scan gate passed](docs/screenshots/phase-05-jenkinsfile/phase-05-step-5-push-scan-gate.png)
 
+Building the same commit again (**Build Now**) proves the stage is idempotent: both pushes are skipped because the tags already exist, and the scan gate still passes:
+
+![Phase 5 – Push stage re-run: existing tags skipped](docs/screenshots/phase-05-jenkinsfile/phase-05-step-5-push-skipped.png)
+
+**Register** creates a new ECS task-definition revision for each app. ECS doesn't run "an image"; it runs a task definition, a versioned recipe that names the image, CPU, memory, ports, logging and execution role:
+- the new revision is a copy of the latest one with **only the image changed** to this commit's SHA tag, so CPU, memory, ports, logging and the execution role stay exactly as Terraform defined them; a check confirms the swap before registering;
+- fields that `describe-task-definition` returns but `register-task-definition` rejects (ARN, revision number, status, registration time and so on) are removed with `jq`;
+- if the latest revision already uses this image (the same commit built again), it is reused instead of registering a duplicate;
+- registering a revision deploys nothing: the services keep running their current revision until the Deploy stage. Every old revision stays available, which is what makes rollback possible;
+- only `family:revision` is printed (for example `ecs-fargate-cicd-backend:3`): full ARNs and image addresses contain the account ID.
+
+![Phase 5 – Register stage: new task-definition revisions with the commit's image](docs/screenshots/phase-05-jenkinsfile/phase-05-step-6-register-taskdef.png)
+
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
 ### Pipeline job `ecs-fargate-cicd-pipeline`
