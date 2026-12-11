@@ -1,6 +1,6 @@
 // aws-ecs-fargate-cicd pipeline (Phase 5)
 // Runs on every push to main (GitHub webhook -> job ecs-fargate-cicd-pipeline).
-// Jenkins owns deployments; Terraform owns the platform.
+// Jenkins owns deployments (decision 7a); Terraform owns the platform.
 // Rules: AWS access comes from the instance role (no keys); nothing that
 // contains the account ID is printed, because reviewers can read these logs.
 // Stages are added one at a time, each proven by a real run.
@@ -78,6 +78,38 @@ pipeline {
           fi
           echo "Image tag for this build: $GIT_SHA"
           git log -1 --pretty='Commit:  %H%nAuthor:  %an%nDate:    %cI%nMessage: %s'
+        '''
+      }
+    }
+
+    stage('Build') {
+      // Same flags as the manual bootstrap (decision 16):
+      //   --pull           always check for patched base images
+      //   linux/amd64      Fargate's CPU architecture
+      //   provenance/sbom  off, so each tag is one plain image ECR can scan
+      // LOCAL tag only (ecs-fargate-cicd-<app>:<sha>): the ECR address contains
+      // the account ID, so it is added in the Push stage with logging turned off.
+      steps {
+        sh '''
+          set -eu
+          for APP in backend frontend; do
+            echo "== Building ${PREFIX}-${APP}:${GIT_SHA} =="
+            docker build --pull --platform linux/amd64 --provenance=false --sbom=false \
+              --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+              -t "${PREFIX}-${APP}:${GIT_SHA}" "./${APP}"
+          done
+
+          echo "== Built images =="
+          for APP in backend frontend; do
+            IMAGE="${PREFIX}-${APP}:${GIT_SHA}"
+            PLATFORM=$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}}')
+            SIZE_MB=$(( $(docker image inspect "$IMAGE" --format '{{.Size}}') / 1000000 ))
+            echo "$IMAGE  $PLATFORM  ${SIZE_MB} MB"
+            if [ "$PLATFORM" != "linux/amd64" ]; then
+              echo "Wrong platform for Fargate: $PLATFORM"
+              exit 1
+            fi
+          done
         '''
       }
     }

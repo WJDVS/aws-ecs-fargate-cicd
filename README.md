@@ -703,6 +703,14 @@ Stages are added one at a time, and each is proven by a real run before the next
 
 ![Phase 5 – Checkout stage: builds named after their commit SHA](docs/screenshots/phase-05-jenkinsfile/phase-05-step-3-checkout-sha.png)
 
+**Build** builds both images on the Jenkins server with exactly the flags used for the manual bootstrap (`--pull --platform linux/amd64 --provenance=false --sbom=false`):
+- images get a **local** tag only (`ecs-fargate-cicd-<app>:<sha>`). The ECR address contains the account ID, so it is added later, in the Push stage, with command logging turned off;
+- each image carries the full commit SHA as a label (`org.opencontainers.image.revision`), so the image itself records where it came from;
+- the stage fails if an image is not `linux/amd64`, the architecture Fargate runs;
+- the first run on the server downloads the base images and installs dependencies from scratch; later runs reuse Docker's layer cache when only the code changed.
+
+![Phase 5 – Build stage: both images built and tagged with the commit SHA](docs/screenshots/phase-05-jenkinsfile/phase-05-step-4-build-images.png)
+
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
 ### Pipeline job `ecs-fargate-cicd-pipeline`
