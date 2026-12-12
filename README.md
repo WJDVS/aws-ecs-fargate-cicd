@@ -737,6 +737,17 @@ Building the same commit again (**Build Now**) proves the stage is idempotent: b
 
 ![Phase 5 – Jenkins role: read-only load balancer lookup added, changes still denied](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-iam-describe-lb.png)
 
+**Deploy** switches the services to the new revisions and proves the result:
+- `aws ecs update-service --task-definition <family:revision>` points each service at the revision from Register. ECS then runs a **rolling deployment**: it starts tasks with the new image, waits until the load balancer reports them healthy, and only then stops the old ones, so the app stays up throughout (minimum 100% / maximum 200% from Phase 3);
+- `aws ecs wait services-stable` waits until both services have settled (up to 10 minutes);
+- a service that the **circuit breaker** rolled back is also "stable", so the stage then checks that each service really runs the new revision and that its deployment's `rolloutState` is `COMPLETED`, and fails otherwise;
+- a **smoke test** looks up the load balancer by name, calls `/api/guid` (must return `SUCCESS`, with a few retries) and `/` (must return HTTP 200), the same check this project uses in every phase;
+- if a service already runs the target revision (the same commit built again), the update is skipped and the checks still run.
+
+Because Terraform ignores `task_definition` (decision in "Deployment ownership"), `terraform plan` still reports **No changes** after Jenkins deploys a newer revision: Terraform keeps the platform, Jenkins owns what runs on it.
+
+![Phase 5 – Deploy stage: services updated, rollout completed, smoke test SUCCESS, Terraform unchanged](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-deploy.png)
+
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
 ### Pipeline job `ecs-fargate-cicd-pipeline`

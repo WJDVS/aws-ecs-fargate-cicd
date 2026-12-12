@@ -282,5 +282,103 @@ pipeline {
         '''
       }
     }
+
+    stage('Deploy') {
+      // Points each service at the revision from Register, waits until ECS
+      // reports both services stable, then checks that the new revision is
+      // really the one running: the deployment circuit breaker may have rolled
+      // back to the old one, and a rolled-back service is "stable" too.
+      // Finally a smoke test calls the app through the load balancer, the way
+      // a user would. Logging rules as in Push: ARNs contain the account ID.
+      steps {
+        sh '''
+          set +x
+          set -eu
+
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          LOG=$(mktemp)
+          trap 'rm -f "$LOG"' EXIT
+
+          run_quiet() {
+            if ! "$@" >"$LOG" 2>&1; then
+              echo "FAILED: $1 $2"
+              sed "s/${ACCOUNT_ID}/<account-id>/g" "$LOG"
+              exit 1
+            fi
+          }
+
+          # family:revision a service is currently running (no ARN, no account ID)
+          running_revision() {
+            aws ecs describe-services --cluster "$CLUSTER" --services "$1" \
+              --query 'services[0].taskDefinition' --output text | awk -F/ '{print $2}'
+          }
+
+          echo "== Update services =="
+          for APP in backend frontend; do
+            SVC="${PREFIX}-${APP}-service"
+            TARGET=$(cat ".pipeline/${APP}.taskdef")
+            CURRENT=$(running_revision "$SVC")
+            if [ "$CURRENT" = "$TARGET" ]; then
+              echo "$SVC already runs $TARGET: update skipped"
+            else
+              run_quiet aws ecs update-service --cluster "$CLUSTER" --service "$SVC" --task-definition "$TARGET"
+              echo "$SVC: deploying $TARGET (was $CURRENT)"
+            fi
+          done
+
+          echo "== Waiting for both services to become stable (rolling deployment, up to 10 minutes) =="
+          run_quiet aws ecs wait services-stable --cluster "$CLUSTER" \
+            --services "${PREFIX}-backend-service" "${PREFIX}-frontend-service"
+
+          echo "== Verify the new revisions are running =="
+          for APP in backend frontend; do
+            SVC="${PREFIX}-${APP}-service"
+            TARGET=$(cat ".pipeline/${APP}.taskdef")
+            NOW=$(running_revision "$SVC")
+            ROLLOUT=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SVC" \
+              --query 'services[0].deployments[?status==`PRIMARY`] | [0].rolloutState' --output text)
+            echo "$SVC: running $NOW, rollout $ROLLOUT"
+            if [ "$NOW" != "$TARGET" ] || [ "$ROLLOUT" != "COMPLETED" ]; then
+              echo "Deployment of $TARGET did not complete (the circuit breaker may have rolled back)"
+              exit 1
+            fi
+          done
+
+          echo "== Smoke test through the load balancer =="
+          if ! ALB_DNS=$(aws elbv2 describe-load-balancers --names "${PREFIX}-alb" \
+                --query 'LoadBalancers[0].DNSName' --output text 2>"$LOG"); then
+            echo "FAILED: load balancer lookup"
+            sed "s/${ACCOUNT_ID}/<account-id>/g" "$LOG"
+            exit 1
+          fi
+          APP_URL="http://${ALB_DNS}"
+          echo "App URL: $APP_URL"
+
+          BODY=""
+          for i in $(seq 1 6); do
+            if BODY=$(curl -fsS --max-time 5 "$APP_URL/api/guid") \
+               && [ "$(echo "$BODY" | jq -r '.message' 2>/dev/null)" = "SUCCESS" ]; then
+              break
+            fi
+            BODY=""
+            sleep 5
+          done
+          if [ -z "$BODY" ]; then
+            echo "Smoke test FAILED: GET /api/guid did not return SUCCESS"
+            exit 1
+          fi
+          echo "GET /api/guid -> $BODY"
+
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$APP_URL/" || true)
+          echo "GET / -> HTTP $CODE"
+          if [ "$CODE" != "200" ]; then
+            echo "Smoke test FAILED: the frontend returned HTTP $CODE"
+            exit 1
+          fi
+
+          echo "Deployed $GIT_SHA: backend and frontend healthy, app answers SUCCESS"
+        '''
+      }
+    }
   }
 }
