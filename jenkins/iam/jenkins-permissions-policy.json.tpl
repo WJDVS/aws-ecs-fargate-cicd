@@ -53,8 +53,16 @@
       "Action": "iam:PassRole",
       "Resource": "arn:aws:iam::${ACCOUNT_ID}:role/ecs-fargate-cicd-task-execution-role",
       "Condition": {
-        "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" }
+        "StringEquals": {
+          "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
       }
+    },
+    {
+      "Sid": "ReadLoadBalancersForSmokeTest",
+      "Effect": "Allow",
+      "Action": "elasticloadbalancing:DescribeLoadBalancers",
+      "Resource": "*"
     }
   ]
 }

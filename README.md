@@ -467,6 +467,7 @@ Jenkins gets its own identity: `ecs-fargate-cicd-jenkins-role`, attached to the 
 | Register task definitions | `ecs:RegisterTaskDefinition`, `ecs:DescribeTaskDefinition` | `*` (no resource-level support) |
 | Deploy and wait for stability | `ecs:UpdateService`, `ecs:DescribeServices` | The two project services only |
 | Hand the execution role to ECS | `iam:PassRole` | Only `ecs-fargate-cicd-task-execution-role`, only to `ecs-tasks.amazonaws.com` |
+| Find the app's URL for the post-deploy smoke test *(added in Phase 5)* | `elasticloadbalancing:DescribeLoadBalancers` (read-only) | `*` (no resource-level support) |
 
 The policy lives in `jenkins/iam/` as a template; the account ID is filled in at apply time with `envsubst`, so it is never committed:
 
@@ -731,6 +732,10 @@ Building the same commit again (**Build Now**) proves the stage is idempotent: b
 - only `family:revision` is printed (for example `ecs-fargate-cicd-backend:3`): full ARNs and image addresses contain the account ID.
 
 ![Phase 5 – Register stage: new task-definition revisions with the commit's image](docs/screenshots/phase-05-jenkinsfile/phase-05-step-6-register-taskdef.png)
+
+**Smoke-test permission (added for Deploy).** After deploying, the pipeline opens the app the way a user would. The load balancer is rebuilt every session, so its address changes; the pipeline looks it up by name (`ecs-fargate-cicd-alb`) at run time. That needs one new **read-only** permission, `elasticloadbalancing:DescribeLoadBalancers`, added to the Jenkins role's policy template in `jenkins/iam/`. AWS doesn't support restricting this action to one load balancer, so its scope is `*`; it can list load balancers but not change them. The policy simulator confirms it is allowed while changing or deleting a load balancer is still an implicit deny:
+
+![Phase 5 – Jenkins role: read-only load balancer lookup added, changes still denied](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-iam-describe-lb.png)
 
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
