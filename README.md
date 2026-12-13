@@ -28,7 +28,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
 | 4 | Jenkins Master Setup | ✅ Complete |
 | 5 | Create & Push Jenkinsfile | ✅ Complete |
-| 6 | Deploy & Validate | — |
+| 6 | Deploy & Validate | 🔄 In progress |
 | 7 | Load Test & Scaling Validation | — |
 | 8 | Documentation & Submission | — |
 | 9 | Bonus: GitOps with GitHub Actions | — |
@@ -793,3 +793,21 @@ One line was added to the page (*"Deployed automatically by Jenkins on every pus
 | The scan gate failed with `ScanNotFoundException` straight after a successful push | ECR starts a basic scan about 10 seconds after the push, and the CLI's scan waiter fails at once if the scan hasn't started yet. `describe-images` was no help: it shows no scan status at all for basic scanning | Checked the cause before changing code (single plain image, `scanOnPush` on, scan `COMPLETE` a few seconds later), then made the stage poll `describe-image-scan-findings` every 10 seconds for up to 5 minutes. It now reports "scan complete after about 10 seconds of waiting" |
 | Redelivering an old webhook from GitHub started no build | The hook trigger builds only commits it hasn't built before, and that commit had already been built (in a run that failed because the stack was down) | Used **Build Now** to rebuild the same commit; the idempotent stages skipped the work that was already done |
 | `docker image ls` on the Jenkins server failed with `permission denied` over SSH as `ubuntu` | Only the `jenkins` user is in the `docker` group (membership is root-equivalent, so it was kept to the one user that needs it) | Used `sudo docker …` for manual checks instead of adding `ubuntu` to the group |
+
+---
+
+
+---
+
+## Phase 6 – Deploy & Validate
+
+**Goal:** prove the deployed system from the outside and from the AWS side, not only from the pipeline's own log, and practise what happens when a release goes wrong.
+
+### Which commit is live? The app tells you
+
+- Jenkins passes the short commit SHA into the backend image at build time (`docker build --build-arg APP_VERSION=<commit-sha>`). The Dockerfile stores it as the environment variable `APP_VERSION`, declared after every other step, so a new commit changes only one tiny layer and everything above it stays cached.
+- `/api/guid` returns it as `"version"`, and the page shows it under the GUID. Anyone with a browser can match the live app to a commit on GitHub. Locally, without the build argument, it shows `dev`.
+- The Deploy stage's smoke test now also checks that the live backend reports **the commit this build deployed**, so a stale or wrong image fails the build even when it answers SUCCESS.
+- The manual bootstrap passes the same build argument for the backend, so the bootstrap image reports its version too.
+
+![Phase 6 – the live commit, on the page and in the pipeline's smoke test](docs/screenshots/phase-06-deploy-validate/phase-06-step-1-live-version.png)
