@@ -748,6 +748,10 @@ Because Terraform ignores `task_definition` (decision in "Deployment ownership")
 
 ![Phase 5 – Deploy stage: services updated, rollout completed, smoke test SUCCESS, Terraform unchanged](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-deploy.png)
 
+Building the same commit again skips both updates, because the services already run the target revisions, and still verifies the rollout and the app:
+
+![Phase 5 – Deploy stage re-run: updates skipped, app verified](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-deploy-rerun.png)
+
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
 ### Pipeline job `ecs-fargate-cicd-pipeline`
@@ -766,3 +770,14 @@ Because Terraform ignores `task_definition` (decision in "Deployment ownership")
 
 ![Phase 5 – first webhook-triggered run: Preflight passed](docs/screenshots/phase-05-jenkinsfile/phase-05-step-2-first-run-preflight.png)
 
+### End-to-end proof: a visible change goes live by itself
+
+One line was added to the page (*"Deployed automatically by Jenkins on every push to main"*) and pushed. Nothing else was done by hand:
+
+`git push` → signed webhook → Jenkins → build → scan gate → ECR → new task-definition revision → rolling deployment → smoke test → live page
+
+- Commit `44fe94e` was live **<duration>** after the push, with no downtime: ECS started the new tasks, waited for them to pass the load balancer's health checks, and only then stopped the old ones.
+- The task definition the frontend service runs points at the image tagged `44fe94e`, the same short SHA as the commit: what runs in AWS is exactly what was pushed.
+- The `reviewer` account can see the build and its log, but cannot start, change or configure anything.
+
+![Phase 5 – end to end: before, after, and the build that deployed it](docs/screenshots/phase-05-jenkinsfile/phase-05-step-8-end-to-end.png)
