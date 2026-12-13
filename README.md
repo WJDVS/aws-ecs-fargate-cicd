@@ -27,7 +27,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 2 | Containerization & Local Testing | ✅ Complete |
 | 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
 | 4 | Jenkins Master Setup | ✅ Complete |
-| 5 | Create & Push Jenkinsfile | 🔄 In progress |
+| 5 | Create & Push Jenkinsfile | ✅ Complete |
 | 6 | Deploy & Validate | — |
 | 7 | Load Test & Scaling Validation | — |
 | 8 | Documentation & Submission | — |
@@ -776,8 +776,20 @@ One line was added to the page (*"Deployed automatically by Jenkins on every pus
 
 `git push` → signed webhook → Jenkins → build → scan gate → ECR → new task-definition revision → rolling deployment → smoke test → live page
 
-- Commit `44fe94e` was live **under 4 minutes** (the whole build took 3 min 38 sec) after the push, with no downtime: ECS started the new tasks, waited for them to pass the load balancer's health checks, and only then stopped the old ones.
+- Commit `44fe94e` was live **under 4 minutes** after the push (the whole build took 3 min 38 sec), with no downtime: ECS started the new tasks, waited for them to pass the load balancer's health checks, and only then stopped the old ones.
 - The task definition the frontend service runs points at the image tagged `44fe94e`, the same short SHA as the commit: what runs in AWS is exactly what was pushed.
 - The `reviewer` account can see the build and its log, but cannot start, change or configure anything.
 
 ![Phase 5 – end to end: before, after, and the build that deployed it](docs/screenshots/phase-05-jenkinsfile/phase-05-step-8-end-to-end.png)
+
+**Known limitation:** every push to `main` rebuilds and redeploys, even when only documentation changed. The images come entirely from Docker's cache, but the new commit SHA still produces new tags, new revisions and a rolling deployment of about 3 minutes. Skipping the build and deploy when only docs change is planned for Phase 8.
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The first push after creating the job started no build, although GitHub showed the webhook delivered (200) | The GitHub hook trigger matches a webhook to a job using the repository and branch it learned from a previous run, and a new job has never run | Started the first build by hand (**Build Now**); every push since has started a build by itself |
+| With command tracing on (`set -x`), the shell would have printed the ECR address, which contains the AWS account ID, in a log that reviewers can read | Tracing prints every command *after* variables are filled in, so any variable holding the address or a full ARN appears in the log | Turned tracing off (`set +x`) in the Push, Register and Deploy stages and wrote each log line deliberately: errors are shown with the account ID replaced by `<account-id>`, and only `family:revision` is printed instead of full ARNs |
+| The scan gate failed with `ScanNotFoundException` straight after a successful push | ECR starts a basic scan about 10 seconds after the push, and the CLI's scan waiter fails at once if the scan hasn't started yet. `describe-images` was no help: it shows no scan status at all for basic scanning | Checked the cause before changing code (single plain image, `scanOnPush` on, scan `COMPLETE` a few seconds later), then made the stage poll `describe-image-scan-findings` every 10 seconds for up to 5 minutes. It now reports "scan complete after about 10 seconds of waiting" |
+| Redelivering an old webhook from GitHub started no build | The hook trigger builds only commits it hasn't built before, and that commit had already been built (in a run that failed because the stack was down) | Used **Build Now** to rebuild the same commit; the idempotent stages skipped the work that was already done |
+| `docker image ls` on the Jenkins server failed with `permission denied` over SSH as `ubuntu` | Only the `jenkins` user is in the `docker` group (membership is root-equivalent, so it was kept to the one user that needs it) | Used `sudo docker …` for manual checks instead of adding `ubuntu` to the group |
