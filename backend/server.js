@@ -10,6 +10,10 @@ import { randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.PORT) || 8080;
 
+// The commit this image was built from (set at build time by the Dockerfile's
+// APP_VERSION build argument). "dev" when running locally without it.
+const VERSION = process.env.APP_VERSION || "dev";
+
 const app = express();
 
 // Don't advertise the framework in every response ("X-Powered-By: Express").
@@ -31,9 +35,10 @@ app.use((req, res, next) => {
   next();
 });
 
-// Main endpoint: the frontend shows SUCCESS plus this GUID.
+// Main endpoint: the frontend shows SUCCESS plus this GUID, and the version
+// tells anyone which commit is live.
 app.get("/api/guid", (req, res) => {
-  res.json({ message: "SUCCESS", guid: randomUUID() });
+  res.json({ message: "SUCCESS", guid: randomUUID(), version: VERSION });
 });
 
 // Health check: the ALB target group calls this to decide if a task is healthy.
@@ -47,7 +52,7 @@ app.use((req, res) => {
 });
 
 const server = app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Backend listening on port ${PORT}`);
+  console.log(`Backend listening on port ${PORT} (version ${VERSION})`);
 });
 
 // ECS sends SIGTERM before stopping a task. Finish open requests, then exit.

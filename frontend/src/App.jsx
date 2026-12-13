@@ -5,6 +5,7 @@ export default function App() {
   // status is one of: "loading", "success", "error"
   const [status, setStatus] = useState("loading");
   const [guid, setGuid] = useState("");
+  const [version, setVersion] = useState("");
   const [error, setError] = useState("");
 
   const fetchGuid = useCallback(async () => {
@@ -17,6 +18,7 @@ export default function App() {
       }
       const data = await response.json();
       setGuid(data.guid);
+      setVersion(data.version || "");
       setStatus(data.message === "SUCCESS" ? "success" : "error");
     } catch (err) {
       setError(err.message);
@@ -40,6 +42,7 @@ export default function App() {
         <>
           <p className="success">SUCCESS</p>
           <p className="guid">{guid}</p>
+          {version && <p className="muted">version {version}</p>}
         </>
       )}
 

@@ -30,6 +30,14 @@ COPY server.js ./
 #    not as root.
 USER node
 
+# 5) The commit this image was built from, passed in at build time with
+#    --build-arg APP_VERSION=<short git sha> (Jenkins does this on every build).
+#    Without it, the version is "dev" (local development, docker compose).
+#    Declared last, so a new value only changes this tiny layer and every
+#    layer above stays cached.
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+
 # Documentation: the app listens on 8080 (matches the ECS task definition).
 EXPOSE 8080
 
