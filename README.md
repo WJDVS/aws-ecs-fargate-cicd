@@ -776,7 +776,7 @@ One line was added to the page (*"Deployed automatically by Jenkins on every pus
 
 `git push` → signed webhook → Jenkins → build → scan gate → ECR → new task-definition revision → rolling deployment → smoke test → live page
 
-- Commit `44fe94e` was live **<duration>** after the push, with no downtime: ECS started the new tasks, waited for them to pass the load balancer's health checks, and only then stopped the old ones.
+- Commit `44fe94e` was live **under 4 minutes** (the whole build took 3 min 38 sec) after the push, with no downtime: ECS started the new tasks, waited for them to pass the load balancer's health checks, and only then stopped the old ones.
 - The task definition the frontend service runs points at the image tagged `44fe94e`, the same short SHA as the commit: what runs in AWS is exactly what was pushed.
 - The `reviewer` account can see the build and its log, but cannot start, change or configure anything.
 
