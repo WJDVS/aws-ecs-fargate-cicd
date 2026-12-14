@@ -6,6 +6,8 @@
 // Stages are added one at a time, each proven by a real run.
 // Phase 6: the backend image carries its commit SHA (APP_VERSION), and the
 // smoke test checks that the live backend reports this build's commit.
+// Phase 6 failure drill: the Deploy stage waits long enough for a circuit-
+// breaker rollback to finish and prints the service events when it fails.
 
 pipeline {
   agent any // the Jenkins server itself (single-node setup)
@@ -316,6 +318,14 @@ pipeline {
             fi
           }
 
+          # Latest service events, for diagnosis when a deployment fails
+          # (event messages contain ARNs, so the account ID is replaced)
+          recent_events() {
+            aws ecs describe-services --cluster "$CLUSTER" --services "$1" \
+              --query 'services[0].events[:6].[createdAt,message]' --output text \
+              | sed "s/${ACCOUNT_ID}/<account-id>/g"
+          }
+
           # family:revision a service is currently running (no ARN, no account ID)
           running_revision() {
             aws ecs describe-services --cluster "$CLUSTER" --services "$1" \
@@ -335,9 +345,29 @@ pipeline {
             fi
           done
 
-          echo "== Waiting for both services to become stable (rolling deployment, up to 10 minutes) =="
-          run_quiet aws ecs wait services-stable --cluster "$CLUSTER" \
-            --services "${PREFIX}-backend-service" "${PREFIX}-frontend-service"
+          # One waiter call gives up after 10 minutes. A failing rollout can take
+          # longer: the circuit breaker waits for several failed task attempts
+          # before it rolls back, and the rollback itself is another deployment.
+          # So wait up to twice (20 minutes, inside the 30-minute build timeout).
+          echo "== Waiting for both services to become stable (rolling deployment, up to 20 minutes) =="
+          STABLE=0
+          for ATTEMPT in 1 2; do
+            if aws ecs wait services-stable --cluster "$CLUSTER" \
+                 --services "${PREFIX}-backend-service" "${PREFIX}-frontend-service" >"$LOG" 2>&1; then
+              STABLE=1
+              break
+            fi
+            echo "Not stable after 10 minutes (attempt $ATTEMPT of 2)"
+          done
+          if [ "$STABLE" -ne 1 ]; then
+            echo "FAILED: the services did not become stable within 20 minutes"
+            sed "s/${ACCOUNT_ID}/<account-id>/g" "$LOG"
+            for APP in backend frontend; do
+              echo "Latest events for ${PREFIX}-${APP}-service:"
+              recent_events "${PREFIX}-${APP}-service"
+            done
+            exit 1
+          fi
 
           echo "== Verify the new revisions are running =="
           for APP in backend frontend; do
@@ -349,6 +379,8 @@ pipeline {
             echo "$SVC: running $NOW, rollout $ROLLOUT"
             if [ "$NOW" != "$TARGET" ] || [ "$ROLLOUT" != "COMPLETED" ]; then
               echo "Deployment of $TARGET did not complete (the circuit breaker may have rolled back)"
+              echo "Latest events for $SVC:"
+              recent_events "$SVC"
               exit 1
             fi
           done
