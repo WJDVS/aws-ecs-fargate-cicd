@@ -42,11 +42,8 @@ app.get("/api/guid", (req, res) => {
 });
 
 // Health check: the ALB target group calls this to decide if a task is healthy.
-// PHASE 6 FAILURE DRILL - DELIBERATELY BROKEN, reverted in the next commit:
-// answering 500 makes the load balancer mark every new task unhealthy, so the
-// ECS deployment circuit breaker rolls the deployment back.
 app.get("/api/health", (req, res) => {
-  res.status(500).json({ status: "broken on purpose (Phase 6 failure drill)" });
+  res.json({ status: "ok" });
 });
 
 // Anything else gets a clear 404 in JSON.
