@@ -858,7 +858,7 @@ A release that fails its health checks is rolled back by ECS on its own (see the
 | Revert in Git | `git revert <bad-commit>` and push; the pipeline redeploys | One normal build | The standard fix, and always the follow-up to a fast rollback |
 
 - **Tested:** the backend was rolled back by hand from `:21` to `:20`. A loop calling the app every 5 seconds got `HTTP 200` throughout; for a short time the answers alternated between both versions while both tasks were healthy.
-- **Git stays the source of truth:** a manual rollback makes AWS differ from `main`, so the next pipeline run puts `main` back. **Build Now** proved it, returning the backend to the revision of `main` without a new commit.
+- **Git stays the source of truth:** a manual rollback makes AWS differ from `main`, so the next pipeline run puts `main` back. The very next pipeline run proved it, moving the backend from the rolled-back `:20` straight to the latest commit of `main`.
 - Rollback works because every revision stays registered and points to an immutable image tagged with its commit.
 
 ![Phase 6 – manual rollback to the previous revision, with no failed requests](docs/screenshots/phase-06-deploy-validate/phase-06-step-4-manual-rollback.png)

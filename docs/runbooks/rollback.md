@@ -60,4 +60,4 @@ Jenkins → `ecs-fargate-cicd-pipeline` → **Build Now** re-runs the latest com
 
 ## Tested
 
-2026-12-13: the backend was rolled back by hand from revision `:21` (commit `aac7f05`) to `:20` (`078b12e`) in about 3 minutes. A loop calling the app every 5 seconds got `HTTP 200` throughout; for a short time the answers alternated between both versions while both tasks were healthy. **Build Now** then returned the backend to the revision of `main`.
+2026-12-13: the backend was rolled back by hand from revision `:21` (commit `aac7f05`) to `:20` (`078b12e`) in about 3 minutes. A loop calling the app every 5 seconds got `HTTP 200` throughout; for a short time the answers alternated between both versions while both tasks were healthy. The next pipeline run (the push of this runbook) then moved the backend from `:20` back to the latest commit of `main`.
