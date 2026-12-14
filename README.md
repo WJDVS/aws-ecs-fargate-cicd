@@ -811,3 +811,20 @@ One line was added to the page (*"Deployed automatically by Jenkins on every pus
 - The manual bootstrap passes the same build argument for the backend, so the bootstrap image reports its version too.
 
 ![Phase 6 – the live commit, on the page and in the pipeline's smoke test](docs/screenshots/phase-06-deploy-validate/phase-06-step-1-live-version.png)
+
+### Validation from the AWS side
+
+The pipeline's log says the deployment worked; this checks the same release from AWS itself, following one commit through every layer. Output that contains ARNs is passed through the same account-ID redaction the pipeline uses, and revisions are shown as `family:revision`.
+
+| Link in the chain | Checked with | What it proved |
+|---|---|---|
+| Commit → ECR image | `ecr describe-images` | One immutable image per build, tagged with its commit, in push order: the bootstrap image, then one per pipeline run |
+| Image → scan | `ecr describe-image-scan-findings` | The live images passed the scan gate (backend: no findings; frontend: 7 MEDIUM, triaged) |
+| Image → task definition → service | `ecs describe-services` + `describe-task-definition` | Both services run the revision whose image tag equals the latest commit |
+| Rollout | Service events and deployments | ECS started the new task, registered it with the load balancer, then drained and stopped the old one; a single `PRIMARY` deployment, `COMPLETED` |
+| Task → load balancer | `ecs describe-tasks` + `elbv2 describe-target-health` | The only healthy target is the new task's private IP |
+| Task → logs | CloudWatch Logs stream `ecs/backend/<task-id>` | The task's first log line is `Backend listening on port 8080 (version <commit>)`, followed by ALB health checks and my own request |
+
+![Phase 6 – service, revision, image, scan and rollout events](docs/screenshots/phase-06-deploy-validate/phase-06-step-2-ecr-ecs-chain.png)
+
+![Phase 6 – the new task is the healthy target, and its log names its version](docs/screenshots/phase-06-deploy-validate/phase-06-step-2-target-logs.png)
