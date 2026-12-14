@@ -44,6 +44,7 @@ aws-ecs-fargate-cicd/
 ├── loadtest/             # siege load-test commands (Phase 7)
 ├── docs/
 │   ├── architecture/     # architecture diagram
+│   ├── runbooks/         # tested operational procedures (rollback)
 │   └── screenshots/      # evidence for each phase
 ├── docker-compose.yml    # runs both containers locally, routing like the ALB
 ├── .gitignore            # keeps secrets, state files and build output out of Git
@@ -845,3 +846,19 @@ A rollback can take longer than one 10-minute wait, so the Deploy stage now wait
 ![Phase 6 – broken release: rolled back by the circuit breaker, build failed, users unaffected](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-failure-drill.png)
 
 ![Phase 6 – the revert deployed by the pipeline: backend back from the rolled-back revision, fixed release live](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-revert-green.png)
+
+
+### Rollback runbook
+
+A release that fails its health checks is rolled back by ECS on its own (see the failure drill). For anything else, for example a release that passes its health checks but behaves wrongly, there are two tested routes, written up step by step in [`docs/runbooks/rollback.md`](docs/runbooks/rollback.md):
+
+| Route | How | Time | When |
+|---|---|---|---|
+| Fast rollback | Point the service at a previous task-definition revision: `aws ecs update-service --task-definition <family>:<revision>` | About 3 minutes, no build | Users are affected now |
+| Revert in Git | `git revert <bad-commit>` and push; the pipeline redeploys | One normal build | The standard fix, and always the follow-up to a fast rollback |
+
+- **Tested:** the backend was rolled back by hand from `:21` to `:20`. A loop calling the app every 5 seconds got `HTTP 200` throughout; for a short time the answers alternated between both versions while both tasks were healthy.
+- **Git stays the source of truth:** a manual rollback makes AWS differ from `main`, so the next pipeline run puts `main` back. **Build Now** proved it, returning the backend to the revision of `main` without a new commit.
+- Rollback works because every revision stays registered and points to an immutable image tagged with its commit.
+
+![Phase 6 – manual rollback to the previous revision, with no failed requests](docs/screenshots/phase-06-deploy-validate/phase-06-step-4-manual-rollback.png)
