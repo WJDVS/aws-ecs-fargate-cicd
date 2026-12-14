@@ -838,10 +838,10 @@ To prove the safety nets work, a release with a deliberately broken health check
 - **ECS rolled back on its own.** Each new task failed its health checks and was stopped; after about 7 minutes the **deployment circuit breaker** marked the deployment failed and rolled back to the previous revision. The service events show only the new tasks being stopped: the previous task kept serving throughout.
 - **The pipeline failed the build with the reason.** The Deploy stage saw the service running the previous revision instead of the one it deployed, printed ECS's own events (account ID redacted) and stopped with `Finished: FAILURE`.
 - **Users kept getting the previous version.** A loop calling the app every 5 seconds got `HTTP 200` from the previous release right before and right after the drill.
-- **The fix went through Git.** `git revert` added a new commit undoing the broken one (history keeps both the mistake and the fix), and the next build deployed the fixed release normally, with no downtime.
+- **The fix went through Git.** `git revert` added a new commit undoing the broken one (history keeps both the mistake and the fix). The pipeline deployed it like any other commit: the backend went straight from the rolled-back revision to the fixed one, and the fixed release answered every check.
 
 A rollback can take longer than one 10-minute wait, so the Deploy stage now waits up to 20 minutes and prints the service's latest events whenever a deployment doesn't complete.
 
 ![Phase 6 – broken release: rolled back by the circuit breaker, build failed, users unaffected](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-failure-drill.png)
 
-![Phase 6 – the revert deployed by the pipeline, with no downtime](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-revert-green.png)
+![Phase 6 – the revert deployed by the pipeline: backend back from the rolled-back revision, fixed release live](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-revert-green.png)
