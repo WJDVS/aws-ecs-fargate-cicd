@@ -8,6 +8,9 @@
 // smoke test checks that the live backend reports this build's commit.
 // Phase 6 failure drill: the Deploy stage waits long enough for a circuit-
 // breaker rollback to finish and prints the service events when it fails.
+// Phase 6 (6.3d): ECS marks a successful rollout COMPLETED up to a minute or
+// two after "services-stable", so the verify step waits for that state
+// instead of failing a healthy deployment.
 
 pipeline {
   agent any // the Jenkins server itself (single-node setup)
@@ -373,9 +376,24 @@ pipeline {
           for APP in backend frontend; do
             SVC="${PREFIX}-${APP}-service"
             TARGET=$(cat ".pipeline/${APP}.taskdef")
-            NOW=$(running_revision "$SVC")
-            ROLLOUT=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SVC" \
-              --query 'services[0].deployments[?status==`PRIMARY`] | [0].rolloutState' --output text)
+            # "services-stable" can return before ECS marks the rollout
+            # COMPLETED (builds #33 and #36 failed although the deployment was
+            # healthy). If the service already runs the target revision and the
+            # rollout is still IN_PROGRESS, wait for ECS to finish it (up to
+            # 3 minutes). If it runs another revision, the deployment was
+            # rolled back: no waiting, the check below fails at once.
+            for i in $(seq 1 18); do
+              NOW=$(running_revision "$SVC")
+              ROLLOUT=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SVC" \
+                --query 'services[0].deployments[?status==`PRIMARY`] | [0].rolloutState' --output text)
+              if [ "$NOW" != "$TARGET" ] || [ "$ROLLOUT" != "IN_PROGRESS" ]; then
+                break
+              fi
+              if [ "$i" -eq 1 ]; then
+                echo "$SVC runs $TARGET; waiting for ECS to mark the rollout COMPLETED (up to 3 minutes)"
+              fi
+              sleep 10
+            done
             echo "$SVC: running $NOW, rollout $ROLLOUT"
             if [ "$NOW" != "$TARGET" ] || [ "$ROLLOUT" != "COMPLETED" ]; then
               echo "Deployment of $TARGET did not complete (the circuit breaker may have rolled back)"
