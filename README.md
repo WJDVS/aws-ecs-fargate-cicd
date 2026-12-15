@@ -797,9 +797,6 @@ One line was added to the page (*"Deployed automatically by Jenkins on every pus
 
 ---
 
-
----
-
 ## Phase 6 – Deploy & Validate
 
 **Goal:** prove the deployed system from the outside and from the AWS side, not only from the pipeline's own log, and practise what happens when a release goes wrong.
@@ -830,7 +827,6 @@ The pipeline's log says the deployment worked; this checks the same release from
 
 ![Phase 6 – the new task is the healthy target, and its log names its version](docs/screenshots/phase-06-deploy-validate/phase-06-step-2-target-logs.png)
 
-
 ### Failure drill: a broken release is caught and rolled back automatically
 
 To prove the safety nets work, a release with a deliberately broken health check (`/api/health` answering HTTP 500) was pushed to `main`:
@@ -847,7 +843,6 @@ A rollback can take longer than one 10-minute wait, so the Deploy stage now wait
 
 ![Phase 6 – the revert deployed by the pipeline: backend back from the rolled-back revision, fixed release live](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-revert-green.png)
 
-
 ### Rollback runbook
 
 A release that fails its health checks is rolled back by ECS on its own (see the failure drill). For anything else, for example a release that passes its health checks but behaves wrongly, there are two tested routes, written up step by step in [`docs/runbooks/rollback.md`](docs/runbooks/rollback.md):
@@ -862,3 +857,14 @@ A release that fails its health checks is rolled back by ECS on its own (see the
 - Rollback works because every revision stays registered and points to an immutable image tagged with its commit.
 
 ![Phase 6 – manual rollback to the previous revision, with no failed requests](docs/screenshots/phase-06-deploy-validate/phase-06-step-4-manual-rollback.png)
+
+### A flaky check, found and fixed
+
+Two builds (#33 and #36) went red although nothing was wrong. ECS's events showed a normal rolling deployment (new task started and healthy, old task drained, no failure, no rollback), and a CLI check a few minutes later showed the same rollout `COMPLETED`.
+
+- **Cause:** `aws ecs wait services-stable` reports success as soon as one deployment is left with the right number of tasks; ECS marks that deployment's `rolloutState` as `COMPLETED` up to a minute or two later. The verify step asked too early.
+- **Fix:** if the service already runs the revision just deployed but the rollout is still `IN_PROGRESS`, the stage waits for `COMPLETED` (checking every 10 seconds, for up to 3 minutes). If the service runs a different revision, the deployment was rolled back, and the build fails at once, as in the failure drill.
+- **Tested:** the new check was run against simulated states before it was committed (finishes after a delay, already finished, rolled back, never finishes), and the following builds deployed green.
+- **Why it mattered:** a check that sometimes fails healthy releases teaches people to ignore red builds, and then a real failure gets ignored too.
+
+![Phase 6 – the verify step after the fix: rollout COMPLETED, build green](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-verify-race-fix.png)
