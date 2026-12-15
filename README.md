@@ -29,7 +29,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 4 | Jenkins Master Setup | ✅ Complete |
 | 5 | Create & Push Jenkinsfile | ✅ Complete |
 | 6 | Deploy & Validate | ✅ Complete |
-| 7 | Load Test & Scaling Validation | — |
+| 7 | Load Test & Scaling Validation | 🔄 In progress |
 | 8 | Documentation & Submission | — |
 | 9 | Bonus: GitOps with GitHub Actions | — |
 
@@ -876,3 +876,22 @@ Two builds (#33 and #36) went red although nothing was wrong. ECS's events showe
 | Two builds (#33 and #36) failed in the verify step with `rollout IN_PROGRESS`, although the deployment was healthy | `aws ecs wait services-stable` returns as soon as one deployment with the right task count is left; ECS marks the rollout `COMPLETED` up to a minute or two later, and the check read it too early | Proved the cause first (the events showed a normal rollout; the same rollout read `COMPLETED` minutes later), then made the verify step wait for `COMPLETED` when the target revision is already running. A rolled-back service still fails at once |
 | A failed release could outlast the Deploy stage's wait and end with a vague timeout instead of the real reason | One `aws ecs wait services-stable` call gives up after 10 minutes (40 checks, 15 seconds apart), while the circuit breaker needs several failed task attempts before it rolls back | Wait up to twice (20 minutes, inside the 30-minute build timeout) and print the service's latest events whenever a deployment doesn't complete. In the drill the rollback took about 7 minutes and its events appeared in the build log |
 | A log line I used as evidence belonged to an earlier request, and the command also printed `None` | CloudWatch Logs, ECS events and Jenkins build pages show UTC while my terminal shows New York time; `filter-log-events` with `--query` applies the query to each page of results, so it returned an older match and then an empty page | Recorded the request time in UTC (`date -u`) and used `aws logs tail --since 2m --filter-pattern …`, which handles paging itself. The log line then matched the request to the same second |
+
+---
+
+## Phase 7 – Load Test & Scaling Validation
+
+**Goal:** prove that Auto Scaling works: put real load on the app, watch ECS add tasks while the app keeps answering, then stop the load and watch ECS remove them again.
+
+### The scaling setup, before the test
+
+Terraform (`autoscaling.tf`, Phase 3) gives each ECS service a **scalable target** of 1 to 4 tasks and a **target-tracking policy** that keeps the service's average CPU near **50%**, like a thermostat. AWS creates and manages two CloudWatch alarms per policy:
+
+| Alarm | Fires when | Action |
+|---|---|---|
+| AlarmHigh | CPU above 50% for 3 one-minute periods | add tasks (cooldown 60 s: scale out quickly) |
+| AlarmLow | CPU below 45% for 15 one-minute periods | remove tasks (cooldown 300 s: scale in cautiously, to avoid flapping) |
+
+Before the test, both services ran 1 task with the backend's CPU near idle. AlarmLow showed `ALARM`, which is expected at the minimum of 1 task: there is nothing to remove. Recording this first separates "the setup is wrong" from "the load was too small" if a test shows no scaling.
+
+![Phase 7 – scaling targets, policies, alarms and task counts before the load test](docs/screenshots/phase-07-load-test/phase-07-step-1-autoscaling-config.png)
