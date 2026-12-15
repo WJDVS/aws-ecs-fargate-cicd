@@ -895,3 +895,22 @@ Terraform (`autoscaling.tf`, Phase 3) gives each ECS service a **scalable target
 Before the test, both services ran 1 task with the backend's CPU near idle. AlarmLow showed `ALARM`, which is expected at the minimum of 1 task: there is nothing to remove. Recording this first separates "the setup is wrong" from "the load was too small" if a test shows no scaling.
 
 ![Phase 7 – scaling targets, policies, alarms and task counts before the load test](docs/screenshots/phase-07-load-test/phase-07-step-1-autoscaling-config.png)
+
+### Baseline: light traffic, no scaling
+
+The load generator is **siege**, installed on the Jenkins server in us-east-1 (close to the ALB, so the test measures the app and not a home connection; in production this would be a separate load-generator machine). A URL file sends each request at random to the page (`/`) or the API (`/api/guid`), so both services get traffic.
+
+Baseline: 5 simulated users, each pausing up to 1 second between requests, for 60 seconds (`siege -c 5 -d 1 -t 60S -i -f siege-urls.txt`):
+
+| Measure | Result |
+|---|---|
+| Transactions | FILL_TRANSACTIONS, availability FILL_AVAILABILITY%, 0 failed |
+| Average response time | FILL_RESPONSE seconds |
+| Backend CPU during the run | peak one-minute average FILL_CPU% (target 50%) |
+| Tasks | 1 per service before and after: light traffic does not trigger scaling |
+
+This is the "normal" the load test in the next step is compared against.
+
+![Phase 7 – siege baseline: 898 transactions, 100% availability, 0 failed](docs/screenshots/phase-07-load-test/phase-07-step-2-siege-baseline.png)
+
+![Phase 7 – backend CPU peaked at 1.30% during the siege minute (22:13); both services stayed at one task](docs/screenshots/phase-07-load-test/phase-07-step-2-baseline-cpu.png)
