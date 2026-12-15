@@ -28,7 +28,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
 | 4 | Jenkins Master Setup | ✅ Complete |
 | 5 | Create & Push Jenkinsfile | ✅ Complete |
-| 6 | Deploy & Validate | 🔄 In progress |
+| 6 | Deploy & Validate | ✅ Complete |
 | 7 | Load Test & Scaling Validation | — |
 | 8 | Documentation & Submission | — |
 | 9 | Bonus: GitOps with GitHub Actions | — |
@@ -868,3 +868,11 @@ Two builds (#33 and #36) went red although nothing was wrong. ECS's events showe
 - **Why it mattered:** a check that sometimes fails healthy releases teaches people to ignore red builds, and then a real failure gets ignored too.
 
 ![Phase 6 – the verify step after the fix: rollout COMPLETED, build green](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-verify-race-fix.png)
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Two builds (#33 and #36) failed in the verify step with `rollout IN_PROGRESS`, although the deployment was healthy | `aws ecs wait services-stable` returns as soon as one deployment with the right task count is left; ECS marks the rollout `COMPLETED` up to a minute or two later, and the check read it too early | Proved the cause first (the events showed a normal rollout; the same rollout read `COMPLETED` minutes later), then made the verify step wait for `COMPLETED` when the target revision is already running. A rolled-back service still fails at once |
+| A failed release could outlast the Deploy stage's wait and end with a vague timeout instead of the real reason | One `aws ecs wait services-stable` call gives up after 10 minutes (40 checks, 15 seconds apart), while the circuit breaker needs several failed task attempts before it rolls back | Wait up to twice (20 minutes, inside the 30-minute build timeout) and print the service's latest events whenever a deployment doesn't complete. In the drill the rollback took about 7 minutes and its events appeared in the build log |
+| A log line I used as evidence belonged to an earlier request, and the command also printed `None` | CloudWatch Logs, ECS events and Jenkins build pages show UTC while my terminal shows New York time; `filter-log-events` with `--query` applies the query to each page of results, so it returned an older match and then an empty page | Recorded the request time in UTC (`date -u`) and used `aws logs tail --since 2m --filter-pattern …`, which handles paging itself. The log line then matched the request to the same second |
