@@ -914,3 +914,12 @@ This is the "normal" the load test in the next step is compared against.
 ![Phase 7 – siege baseline: 898 transactions, 100% availability, 0 failed](docs/screenshots/phase-07-load-test/phase-07-step-2-siege-baseline.png)
 
 ![Phase 7 – backend CPU peaked at 1.30% during the siege minute (22:13); both services stayed at one task](docs/screenshots/phase-07-load-test/phase-07-step-2-baseline-cpu.png)
+
+### Before the load test: the scan gate found a stale cache
+
+The same commit that scanned clean on Monday showed **4 HIGH findings in both images** three days later: CVE-2026-38753, CVE-2026-38754, CVE-2026-38755 and CVE-2026-124747, all in Alpine's `busybox` `1.37.0-r32` (bugs in its `awk` and shell). Alpine had already shipped a fixed `1.37.0-r35`.
+
+- **Why the images didn't get it:** both Dockerfiles run `apk upgrade` to install new patches, but Docker reuses a cached layer whenever the instruction and the layer below it are unchanged. `--pull` only refreshes the base image, so the "upgrade" layer stayed frozen at the day it was first built, on my laptop and on Jenkins alike (`RUN apk upgrade --no-cache … CACHED`).
+- **Fix:** a build argument `APK_REFRESH`, set by Jenkins to the current UTC date and used in the `RUN apk upgrade` line, makes Docker rebuild that layer once a day. A local test build with today's date installed `busybox-1.37.0-r35`.
+- **Trade-off:** the first build each day takes about a minute longer, because the backend's dependency layer is rebuilt too; later builds that day stay cached.
+- **Gap noted for Phase 8:** the manual bootstrap has no scan gate of its own, so these images were briefly deployed before the pipeline caught them.

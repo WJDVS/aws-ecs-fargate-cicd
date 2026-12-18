@@ -6,7 +6,11 @@ FROM node:24.22.3-alpine
 # Apply the latest Alpine security patches (e.g. openssl, zlib) on top of the
 # pinned base image. Must run as root, so it comes before "USER node".
 # Every pushed image is scanned in ECR to confirm the result.
-RUN apk upgrade --no-cache
+# APK_REFRESH changes once a day (Jenkins passes the UTC date). Using it here
+# makes Docker rebuild this layer daily instead of reusing it from its cache,
+# so new Alpine security patches really arrive.
+ARG APK_REFRESH=local
+RUN echo "Alpine package refresh: ${APK_REFRESH}" && apk upgrade --no-cache
 
 # Production mode: some libraries skip dev-only behaviour when this is set.
 ENV NODE_ENV=production

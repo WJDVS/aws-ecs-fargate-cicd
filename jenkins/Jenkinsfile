@@ -94,6 +94,9 @@ pipeline {
       //   --pull           always check for patched base images
       //   linux/amd64      Fargate's CPU architecture
       //   provenance/sbom  off, so each tag is one plain image ECR can scan
+      //   APK_REFRESH      today's UTC date: rebuilds the "apk upgrade" layer once
+      //                    a day, so new Alpine patches are not hidden by the
+      //                    layer cache (Phase 7: busybox findings)
       // LOCAL tag only (ecs-fargate-cicd-<app>:<sha>): the ECR address contains
       // the account ID, so it is added in the Push stage with logging turned off.
       steps {
@@ -109,6 +112,7 @@ pipeline {
             fi
             docker build --pull --platform linux/amd64 --provenance=false --sbom=false \
               --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+              --build-arg "APK_REFRESH=$(date -u +%Y-%m-%d)" \
               $VERSION_ARG \
               -t "${PREFIX}-${APP}:${GIT_SHA}" "./${APP}"
           done

@@ -21,7 +21,10 @@ FROM nginx:1.30.7-alpine
 
 # Apply the latest Alpine security patches (e.g. openssl, zlib, libxml2,
 # libxslt) on top of the pinned base image. Every pushed image is scanned.
-RUN apk upgrade --no-cache
+# APK_REFRESH changes once a day (Jenkins passes the UTC date), so this layer
+# is rebuilt daily instead of being reused from Docker's cache.
+ARG APK_REFRESH=local
+RUN echo "Alpine package refresh: ${APK_REFRESH}" && apk upgrade --no-cache
 
 # Our server config replaces nginx's default site.
 COPY nginx.conf /etc/nginx/conf.d/default.conf
