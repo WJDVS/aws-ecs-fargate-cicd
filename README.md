@@ -923,3 +923,6 @@ The same commit that scanned clean on Monday showed **4 HIGH findings in both im
 - **Fix:** a build argument `APK_REFRESH`, set by Jenkins to the current UTC date and used in the `RUN apk upgrade` line, makes Docker rebuild that layer once a day. A local test build with today's date installed `busybox-1.37.0-r35`.
 - **Trade-off:** the first build each day takes about a minute longer, because the backend's dependency layer is rebuilt too; later builds that day stay cached.
 - **Gap noted for Phase 8:** the manual bootstrap has no scan gate of its own, so these images were briefly deployed before the pipeline caught them.
+- **Result (build #42):** Jenkins rebuilt the layer (`Alpine package refresh: 2026-12-18`) and upgraded `busybox` from `1.37.0-r31` to `1.37.0-r35`, along with OpenSSL, zlib and other libraries frozen since early December. The scan gate passed with **no HIGH findings** (backend none, frontend 7 MEDIUM as before), and the patched images went live: `Live backend version: 058577b`.
+
+![Phase 7 – daily package refresh: busybox patched, scan gate passed, patched release live](docs/screenshots/phase-07-load-test/phase-07-step-0-fresh-alpine-patches.png)
