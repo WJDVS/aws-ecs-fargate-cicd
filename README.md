@@ -27,9 +27,9 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 2 | Containerization & Local Testing | ✅ Complete |
 | 3 | Infrastructure Provisioning (Terraform) | ✅ Complete |
 | 4 | Jenkins Master Setup | ✅ Complete |
-| 5 | Create & Push Jenkinsfile | 🔄 In progress |
-| 6 | Deploy & Validate | — |
-| 7 | Load Test & Scaling Validation | — |
+| 5 | Create & Push Jenkinsfile | ✅ Complete |
+| 6 | Deploy & Validate | ✅ Complete |
+| 7 | Load Test & Scaling Validation | 🔄 In progress |
 | 8 | Documentation & Submission | — |
 | 9 | Bonus: GitOps with GitHub Actions | — |
 
@@ -41,9 +41,10 @@ aws-ecs-fargate-cicd/
 ├── frontend/             # React + Vite app, multi-stage Dockerfile, nginx config
 ├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM, ALB, CloudWatch Logs, ECS, Auto Scaling
 ├── jenkins/              # Jenkins server: IAM trust/permissions policies (Phase 4), Jenkinsfile (Phase 5)
-├── loadtest/             # siege load-test commands (Phase 7)
+├── loadtest/             # siege load-test script, run-siege.sh (Phase 7)
 ├── docs/
 │   ├── architecture/     # architecture diagram
+│   ├── runbooks/         # tested operational procedures (rollback)
 │   └── screenshots/      # evidence for each phase
 ├── docker-compose.yml    # runs both containers locally, routing like the ALB
 ├── .gitignore            # keeps secrets, state files and build output out of Git
@@ -467,6 +468,7 @@ Jenkins gets its own identity: `ecs-fargate-cicd-jenkins-role`, attached to the 
 | Register task definitions | `ecs:RegisterTaskDefinition`, `ecs:DescribeTaskDefinition` | `*` (no resource-level support) |
 | Deploy and wait for stability | `ecs:UpdateService`, `ecs:DescribeServices` | The two project services only |
 | Hand the execution role to ECS | `iam:PassRole` | Only `ecs-fargate-cicd-task-execution-role`, only to `ecs-tasks.amazonaws.com` |
+| Find the app's URL for the post-deploy smoke test *(added in Phase 5)* | `elasticloadbalancing:DescribeLoadBalancers` (read-only) | `*` (no resource-level support) |
 
 The policy lives in `jenkins/iam/` as a template; the account ID is filled in at apply time with `envsubst`, so it is never committed:
 
@@ -703,6 +705,54 @@ Stages are added one at a time, and each is proven by a real run before the next
 
 ![Phase 5 – Checkout stage: builds named after their commit SHA](docs/screenshots/phase-05-jenkinsfile/phase-05-step-3-checkout-sha.png)
 
+**Build** builds both images on the Jenkins server with exactly the flags used for the manual bootstrap (`--pull --platform linux/amd64 --provenance=false --sbom=false`):
+- images get a **local** tag only (`ecs-fargate-cicd-<app>:<sha>`). The ECR address contains the account ID, so it is added later, in the Push stage, with command logging turned off;
+- each image carries the full commit SHA as a label (`org.opencontainers.image.revision`), so the image itself records where it came from;
+- the stage fails if an image is not `linux/amd64`, the architecture Fargate runs;
+- the first run on the server downloads the base images and installs dependencies from scratch; later runs reuse Docker's layer cache when only the code changed.
+
+![Phase 5 – Build stage: both images built and tagged with the commit SHA](docs/screenshots/phase-05-jenkinsfile/phase-05-step-4-build-images.png)
+
+**Push** sends both images to ECR and gates them on ECR's vulnerability scan:
+- the ECR address (`<account-id>.dkr.ecr.us-east-1.amazonaws.com`) is built at run time. Command tracing is off for the whole stage, and any error output is shown with the account ID replaced by `<account-id>`, so the address never appears in a log;
+- login uses `aws ecr get-login-password | docker login --password-stdin` (a 12-hour token from the instance role, never printed), and Jenkins logs out of ECR when the stage ends;
+- ECR tags are immutable, so a tag that already exists (for example when the same commit is built twice) is **skipped** instead of failing the build;
+- after the push, the stage waits for the scan and **fails the build if either image has CRITICAL or HIGH findings**, so a vulnerable image can never reach the deploy stages. MEDIUM and LOW findings are shown in the log for triage.
+
+![Phase 5 – Push stage: images pushed to ECR and the scan gate passed](docs/screenshots/phase-05-jenkinsfile/phase-05-step-5-push-scan-gate.png)
+
+Building the same commit again (**Build Now**) proves the stage is idempotent: both pushes are skipped because the tags already exist, and the scan gate still passes:
+
+![Phase 5 – Push stage re-run: existing tags skipped](docs/screenshots/phase-05-jenkinsfile/phase-05-step-5-push-skipped.png)
+
+**Register** creates a new ECS task-definition revision for each app. ECS doesn't run "an image"; it runs a task definition, a versioned recipe that names the image, CPU, memory, ports, logging and execution role:
+- the new revision is a copy of the latest one with **only the image changed** to this commit's SHA tag, so CPU, memory, ports, logging and the execution role stay exactly as Terraform defined them; a check confirms the swap before registering;
+- fields that `describe-task-definition` returns but `register-task-definition` rejects (ARN, revision number, status, registration time and so on) are removed with `jq`;
+- if the latest revision already uses this image (the same commit built again), it is reused instead of registering a duplicate;
+- registering a revision deploys nothing: the services keep running their current revision until the Deploy stage. Every old revision stays available, which is what makes rollback possible;
+- only `family:revision` is printed (for example `ecs-fargate-cicd-backend:3`): full ARNs and image addresses contain the account ID.
+
+![Phase 5 – Register stage: new task-definition revisions with the commit's image](docs/screenshots/phase-05-jenkinsfile/phase-05-step-6-register-taskdef.png)
+
+**Smoke-test permission (added for Deploy).** After deploying, the pipeline opens the app the way a user would. The load balancer is rebuilt every session, so its address changes; the pipeline looks it up by name (`ecs-fargate-cicd-alb`) at run time. That needs one new **read-only** permission, `elasticloadbalancing:DescribeLoadBalancers`, added to the Jenkins role's policy template in `jenkins/iam/`. AWS doesn't support restricting this action to one load balancer, so its scope is `*`; it can list load balancers but not change them. The policy simulator confirms it is allowed while changing or deleting a load balancer is still an implicit deny:
+
+![Phase 5 – Jenkins role: read-only load balancer lookup added, changes still denied](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-iam-describe-lb.png)
+
+**Deploy** switches the services to the new revisions and proves the result:
+- `aws ecs update-service --task-definition <family:revision>` points each service at the revision from Register. ECS then runs a **rolling deployment**: it starts tasks with the new image, waits until the load balancer reports them healthy, and only then stops the old ones, so the app stays up throughout (minimum 100% / maximum 200% from Phase 3);
+- `aws ecs wait services-stable` waits until both services have settled (up to 10 minutes);
+- a service that the **circuit breaker** rolled back is also "stable", so the stage then checks that each service really runs the new revision and that its deployment's `rolloutState` is `COMPLETED`, and fails otherwise;
+- a **smoke test** looks up the load balancer by name, calls `/api/guid` (must return `SUCCESS`, with a few retries) and `/` (must return HTTP 200), the same check this project uses in every phase;
+- if a service already runs the target revision (the same commit built again), the update is skipped and the checks still run.
+
+Because Terraform ignores `task_definition` (decision in "Deployment ownership"), `terraform plan` still reports **No changes** after Jenkins deploys a newer revision: Terraform keeps the platform, Jenkins owns what runs on it.
+
+![Phase 5 – Deploy stage: services updated, rollout completed, smoke test SUCCESS, Terraform unchanged](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-deploy.png)
+
+Building the same commit again skips both updates, because the services already run the target revisions, and still verifies the rollout and the app:
+
+![Phase 5 – Deploy stage re-run: updates skipped, app verified](docs/screenshots/phase-05-jenkinsfile/phase-05-step-7-deploy-rerun.png)
+
 `jq` 1.8.1 (JSON processor, used to edit task definitions) was added to the Jenkins server for this phase: `sudo apt-get install -y jq`.
 
 ### Pipeline job `ecs-fargate-cicd-pipeline`
@@ -721,3 +771,212 @@ Stages are added one at a time, and each is proven by a real run before the next
 
 ![Phase 5 – first webhook-triggered run: Preflight passed](docs/screenshots/phase-05-jenkinsfile/phase-05-step-2-first-run-preflight.png)
 
+### End-to-end proof: a visible change goes live by itself
+
+One line was added to the page (*"Deployed automatically by Jenkins on every push to main"*) and pushed. Nothing else was done by hand:
+
+`git push` → signed webhook → Jenkins → build → scan gate → ECR → new task-definition revision → rolling deployment → smoke test → live page
+
+- Commit `44fe94e` was live **under 4 minutes** after the push (the whole build took 3 min 38 sec), with no downtime: ECS started the new tasks, waited for them to pass the load balancer's health checks, and only then stopped the old ones.
+- The task definition the frontend service runs points at the image tagged `44fe94e`, the same short SHA as the commit: what runs in AWS is exactly what was pushed.
+- The `reviewer` account can see the build and its log, but cannot start, change or configure anything.
+
+![Phase 5 – end to end: before, after, and the build that deployed it](docs/screenshots/phase-05-jenkinsfile/phase-05-step-8-end-to-end.png)
+
+**Known limitation:** every push to `main` rebuilds and redeploys, even when only documentation changed. The images come entirely from Docker's cache, but the new commit SHA still produces new tags, new revisions and a rolling deployment of about 3 minutes. Skipping the build and deploy when only docs change is planned for Phase 8.
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| The first push after creating the job started no build, although GitHub showed the webhook delivered (200) | The GitHub hook trigger matches a webhook to a job using the repository and branch it learned from a previous run, and a new job has never run | Started the first build by hand (**Build Now**); every push since has started a build by itself |
+| With command tracing on (`set -x`), the shell would have printed the ECR address, which contains the AWS account ID, in a log that reviewers can read | Tracing prints every command *after* variables are filled in, so any variable holding the address or a full ARN appears in the log | Turned tracing off (`set +x`) in the Push, Register and Deploy stages and wrote each log line deliberately: errors are shown with the account ID replaced by `<account-id>`, and only `family:revision` is printed instead of full ARNs |
+| The scan gate failed with `ScanNotFoundException` straight after a successful push | ECR starts a basic scan about 10 seconds after the push, and the CLI's scan waiter fails at once if the scan hasn't started yet. `describe-images` was no help: it shows no scan status at all for basic scanning | Checked the cause before changing code (single plain image, `scanOnPush` on, scan `COMPLETE` a few seconds later), then made the stage poll `describe-image-scan-findings` every 10 seconds for up to 5 minutes. It now reports "scan complete after about 10 seconds of waiting" |
+| Redelivering an old webhook from GitHub started no build | The hook trigger builds only commits it hasn't built before, and that commit had already been built (in a run that failed because the stack was down) | Used **Build Now** to rebuild the same commit; the idempotent stages skipped the work that was already done |
+| `docker image ls` on the Jenkins server failed with `permission denied` over SSH as `ubuntu` | Only the `jenkins` user is in the `docker` group (membership is root-equivalent, so it was kept to the one user that needs it) | Used `sudo docker …` for manual checks instead of adding `ubuntu` to the group |
+
+---
+
+## Phase 6 – Deploy & Validate
+
+**Goal:** prove the deployed system from the outside and from the AWS side, not only from the pipeline's own log, and practise what happens when a release goes wrong.
+
+### Which commit is live? The app tells you
+
+- Jenkins passes the short commit SHA into the backend image at build time (`docker build --build-arg APP_VERSION=<commit-sha>`). The Dockerfile stores it as the environment variable `APP_VERSION`, declared after every other step, so a new commit changes only one tiny layer and everything above it stays cached.
+- `/api/guid` returns it as `"version"`, and the page shows it under the GUID. Anyone with a browser can match the live app to a commit on GitHub. Locally, without the build argument, it shows `dev`.
+- The Deploy stage's smoke test now also checks that the live backend reports **the commit this build deployed**, so a stale or wrong image fails the build even when it answers SUCCESS.
+- The manual bootstrap passes the same build argument for the backend, so the bootstrap image reports its version too.
+
+![Phase 6 – the live commit, on the page and in the pipeline's smoke test](docs/screenshots/phase-06-deploy-validate/phase-06-step-1-live-version.png)
+
+### Validation from the AWS side
+
+The pipeline's log says the deployment worked; this checks the same release from AWS itself, following one commit through every layer. Output that contains ARNs is passed through the same account-ID redaction the pipeline uses, and revisions are shown as `family:revision`.
+
+| Link in the chain | Checked with | What it proved |
+|---|---|---|
+| Commit → ECR image | `ecr describe-images` | One immutable image per build, tagged with its commit, in push order: the bootstrap image, then one per pipeline run |
+| Image → scan | `ecr describe-image-scan-findings` | The live images passed the scan gate (backend: no findings; frontend: 7 MEDIUM, triaged) |
+| Image → task definition → service | `ecs describe-services` + `describe-task-definition` | Both services run the revision whose image tag equals the latest commit |
+| Rollout | Service events and deployments | ECS started the new task, registered it with the load balancer, then drained and stopped the old one; a single `PRIMARY` deployment, `COMPLETED` |
+| Task → load balancer | `ecs describe-tasks` + `elbv2 describe-target-health` | The only healthy target is the new task's private IP |
+| Task → logs | CloudWatch Logs stream `ecs/backend/<task-id>` | The task's first log line is `Backend listening on port 8080 (version <commit>)`, followed by ALB health checks and my own request |
+
+![Phase 6 – service, revision, image, scan and rollout events](docs/screenshots/phase-06-deploy-validate/phase-06-step-2-ecr-ecs-chain.png)
+
+![Phase 6 – the new task is the healthy target, and its log names its version](docs/screenshots/phase-06-deploy-validate/phase-06-step-2-target-logs.png)
+
+### Failure drill: a broken release is caught and rolled back automatically
+
+To prove the safety nets work, a release with a deliberately broken health check (`/api/health` answering HTTP 500) was pushed to `main`:
+
+- **The load balancer never sent it traffic.** A target only receives requests after it passes health checks, and the new backend tasks never did.
+- **ECS rolled back on its own.** Each new task failed its health checks and was stopped; after about 7 minutes the **deployment circuit breaker** marked the deployment failed and rolled back to the previous revision. The service events show only the new tasks being stopped: the previous task kept serving throughout.
+- **The pipeline failed the build with the reason.** The Deploy stage saw the service running the previous revision instead of the one it deployed, printed ECS's own events (account ID redacted) and stopped with `Finished: FAILURE`.
+- **Users kept getting the previous version.** A loop calling the app every 5 seconds got `HTTP 200` from the previous release right before and right after the drill.
+- **The fix went through Git.** `git revert` added a new commit undoing the broken one (history keeps both the mistake and the fix). The pipeline deployed it like any other commit: the backend went straight from the rolled-back revision to the fixed one, and the fixed release answered every check.
+
+A rollback can take longer than one 10-minute wait, so the Deploy stage now waits up to 20 minutes and prints the service's latest events whenever a deployment doesn't complete.
+
+![Phase 6 – broken release: rolled back by the circuit breaker, build failed, users unaffected](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-failure-drill.png)
+
+![Phase 6 – the revert deployed by the pipeline: backend back from the rolled-back revision, fixed release live](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-revert-green.png)
+
+### Rollback runbook
+
+A release that fails its health checks is rolled back by ECS on its own (see the failure drill). For anything else, for example a release that passes its health checks but behaves wrongly, there are two tested routes, written up step by step in [`docs/runbooks/rollback.md`](docs/runbooks/rollback.md):
+
+| Route | How | Time | When |
+|---|---|---|---|
+| Fast rollback | Point the service at a previous task-definition revision: `aws ecs update-service --task-definition <family>:<revision>` | About 3 minutes, no build | Users are affected now |
+| Revert in Git | `git revert <bad-commit>` and push; the pipeline redeploys | One normal build | The standard fix, and always the follow-up to a fast rollback |
+
+- **Tested:** the backend was rolled back by hand from `:21` to `:20`. A loop calling the app every 5 seconds got `HTTP 200` throughout; for a short time the answers alternated between both versions while both tasks were healthy.
+- **Git stays the source of truth:** a manual rollback makes AWS differ from `main`, so the next pipeline run puts `main` back. The very next pipeline run proved it, moving the backend from the rolled-back `:20` straight to the latest commit of `main`.
+- Rollback works because every revision stays registered and points to an immutable image tagged with its commit.
+
+![Phase 6 – manual rollback to the previous revision, with no failed requests](docs/screenshots/phase-06-deploy-validate/phase-06-step-4-manual-rollback.png)
+
+### A flaky check, found and fixed
+
+Two builds (#33 and #36) went red although nothing was wrong. ECS's events showed a normal rolling deployment (new task started and healthy, old task drained, no failure, no rollback), and a CLI check a few minutes later showed the same rollout `COMPLETED`.
+
+- **Cause:** `aws ecs wait services-stable` reports success as soon as one deployment is left with the right number of tasks; ECS marks that deployment's `rolloutState` as `COMPLETED` up to a minute or two later. The verify step asked too early.
+- **Fix:** if the service already runs the revision just deployed but the rollout is still `IN_PROGRESS`, the stage waits for `COMPLETED` (checking every 10 seconds, for up to 3 minutes). If the service runs a different revision, the deployment was rolled back, and the build fails at once, as in the failure drill.
+- **Tested:** the new check was run against simulated states before it was committed (finishes after a delay, already finished, rolled back, never finishes), and the following builds deployed green.
+- **Why it mattered:** a check that sometimes fails healthy releases teaches people to ignore red builds, and then a real failure gets ignored too.
+
+![Phase 6 – the verify step after the fix: rollout COMPLETED, build green](docs/screenshots/phase-06-deploy-validate/phase-06-step-3-verify-race-fix.png)
+
+### Problems I solved
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Two builds (#33 and #36) failed in the verify step with `rollout IN_PROGRESS`, although the deployment was healthy | `aws ecs wait services-stable` returns as soon as one deployment with the right task count is left; ECS marks the rollout `COMPLETED` up to a minute or two later, and the check read it too early | Proved the cause first (the events showed a normal rollout; the same rollout read `COMPLETED` minutes later), then made the verify step wait for `COMPLETED` when the target revision is already running. A rolled-back service still fails at once |
+| A failed release could outlast the Deploy stage's wait and end with a vague timeout instead of the real reason | One `aws ecs wait services-stable` call gives up after 10 minutes (40 checks, 15 seconds apart), while the circuit breaker needs several failed task attempts before it rolls back | Wait up to twice (20 minutes, inside the 30-minute build timeout) and print the service's latest events whenever a deployment doesn't complete. In the drill the rollback took about 7 minutes and its events appeared in the build log |
+| A log line I used as evidence belonged to an earlier request, and the command also printed `None` | CloudWatch Logs, ECS events and Jenkins build pages show UTC while my terminal shows New York time; `filter-log-events` with `--query` applies the query to each page of results, so it returned an older match and then an empty page | Recorded the request time in UTC (`date -u`) and used `aws logs tail --since 2m --filter-pattern …`, which handles paging itself. The log line then matched the request to the same second |
+
+---
+
+## Phase 7 – Load Test & Scaling Validation
+
+**Goal:** prove that Auto Scaling works: put real load on the app, watch ECS add tasks while the app keeps answering, then stop the load and watch ECS remove them again.
+
+### The scaling setup, before the test
+
+Terraform (`autoscaling.tf`, Phase 3) gives each ECS service a **scalable target** of 1 to 4 tasks and a **target-tracking policy** that keeps the service's average CPU near **50%**, like a thermostat. AWS creates and manages two CloudWatch alarms per policy:
+
+| Alarm | Fires when | Action |
+|---|---|---|
+| AlarmHigh | CPU above 50% for 3 one-minute periods | add tasks (cooldown 60 s: scale out quickly) |
+| AlarmLow | CPU below 45% for 15 one-minute periods | remove tasks (cooldown 300 s: scale in cautiously, to avoid flapping) |
+
+Before the test, both services ran 1 task with the backend's CPU near idle. AlarmLow showed `ALARM`, which is expected at the minimum of 1 task: there is nothing to remove. Recording this first separates "the setup is wrong" from "the load was too small" if a test shows no scaling.
+
+![Phase 7 – scaling targets, policies, alarms and task counts before the load test](docs/screenshots/phase-07-load-test/phase-07-step-1-autoscaling-config.png)
+
+### Baseline: light traffic, no scaling
+
+The load generator is **siege**, installed on the Jenkins server in us-east-1 (close to the ALB, so the test measures the app and not a home connection; in production this would be a separate load-generator machine). A URL file sends each request at random to the page (`/`) or the API (`/api/guid`), so both services get traffic. Like a browser, siege also downloads the page's JavaScript and CSS files.
+
+Baseline: 5 simulated users, each pausing up to 1 second between requests, for 60 seconds (`siege -c 5 -d 1 -t 60S -i -f siege-urls.txt`):
+
+| Measure | Result |
+|---|---|
+| Transactions | 898 (page, assets and API), availability 100.00%, 0 failed |
+| Response time | average under 0.01 seconds, longest 0.06 seconds |
+| Backend CPU during the run | highest one-minute average 1.30% (target 50%) |
+| Tasks | 1 per service before and after: light traffic does not trigger scaling |
+
+This is the "normal" the load test in the next step is compared against.
+
+![Phase 7 – siege baseline: 898 transactions, 100% availability, 0 failed](docs/screenshots/phase-07-load-test/phase-07-step-2-siege-baseline.png)
+
+![Phase 7 – backend CPU peaked at 1.30% during the siege minute (22:13); both services stayed at one task](docs/screenshots/phase-07-load-test/phase-07-step-2-baseline-cpu.png)
+
+### Before the load test: the scan gate found a stale cache
+
+The same commit that scanned clean on Monday showed **4 HIGH findings in both images** three days later: CVE-2026-38753, CVE-2026-38754, CVE-2026-38755 and CVE-2026-124747, all in Alpine's `busybox` `1.37.0-r32` (bugs in its `awk` and shell). Alpine had already shipped a fixed `1.37.0-r35`.
+
+- **Why the images didn't get it:** both Dockerfiles run `apk upgrade` to install new patches, but Docker reuses a cached layer whenever the instruction and the layer below it are unchanged. `--pull` only refreshes the base image, so the "upgrade" layer stayed frozen at the day it was first built, on my laptop and on Jenkins alike (`RUN apk upgrade --no-cache … CACHED`).
+- **Fix:** a build argument `APK_REFRESH`, set by Jenkins to the current UTC date and used in the `RUN apk upgrade` line, makes Docker rebuild that layer once a day. A local test build with today's date installed `busybox-1.37.0-r35`.
+- **Trade-off:** the first build each day takes about a minute longer, because the backend's dependency layer is rebuilt too; later builds that day stay cached.
+- **Gap noted for Phase 8:** the manual bootstrap has no scan gate of its own, so these images were briefly deployed before the pipeline caught them.
+- **Result (build #42):** Jenkins rebuilt the layer (`Alpine package refresh: 2026-12-18`) and upgraded `busybox` from `1.37.0-r31` to `1.37.0-r35`, along with OpenSSL, zlib and other libraries frozen since early December. The scan gate passed with **no HIGH findings** (backend none, frontend 7 MEDIUM as before), and the patched images went live: `Live backend version: 058577b`.
+
+![Phase 7 – daily package refresh: busybox patched, scan gate passed, patched release live](docs/screenshots/phase-07-load-test/phase-07-step-0-fresh-alpine-patches.png)
+
+### Load test: scale-out under heavy traffic
+
+50 simulated users sending requests with no pause for 12 minutes, about 80% to the API (`siege -b --no-parser -c 50 -t 12M -i -f siege-urls-load.txt`; `--no-parser` keeps siege from downloading the page's JavaScript on every request, so the load is CPU, not bandwidth):
+
+| Measure | Baseline | Under load |
+|---|---|---|
+| Transactions | 898 in 1 minute | 1,615,116 in 12 minutes (about 2,240 per second) |
+| Availability | 100.00% | 100.00%, 0 failed |
+| Average response time | under 0.01 s | 0.02 s (longest 2.10 s) |
+| Backend CPU (highest one-minute average) | 1.30% | 57.41% |
+| Backend tasks | 1 | 1 → 3 |
+
+- With one task, the backend's CPU stayed above the 50% target for six one-minute periods in a row. About 6 minutes after the load started (21:58:47, New York time), AlarmHigh fired and Application Auto Scaling set the desired count to 2 (`Setting desired count to 2.`). The new task was running and healthy about 30 seconds later.
+- With two tasks the average fell to about 35–37%, yet a third task was added at 22:01:47 (`Setting desired count to 3.`). CloudWatch delivers the metric a minute or two late, so the policy was most likely still reacting to the minutes above 50%. Adding a little too much, briefly, is the deliberate trade-off of target tracking: scale out fast, scale in slowly.
+- The app never failed: 1.6 million requests, 0 errors, while ECS added two tasks and the load balancer started sending them traffic as soon as they passed their health checks.
+- One task handled about 2,240 requests per second at about 55% CPU; the limit was the load generator, not the app.
+- The frontend stayed at 1 task: serving a small static page costs little CPU, so each service scales on its own load.
+
+![Phase 7 – backend scaled out from 1 to 3 tasks under load; scaling activities](docs/screenshots/phase-07-load-test/phase-07-step-3-scale-out.png)
+
+![Phase 7 – siege under load and backend CPU per minute](docs/screenshots/phase-07-load-test/phase-07-step-3-siege-under-load.png)
+
+### Scale-in: back to one task after the load
+
+| Time (New York) | Backend tasks | What happened |
+|---|---|---|
+| 22:04 | 3 | siege stopped; CPU fell to near 0 |
+| about 22:19 | 3 → 2 | AlarmLow had seen 15 low one-minute periods, about 15 minutes after the load ended |
+| about 22:25 | 2 → 1 | the next scale-in step, about 6 minutes later (300-second cooldown) |
+| from 22:26 | 1 | back at the minimum; the alarms returned to their starting state |
+
+- **Asymmetric by design:** scale-out added two tasks within about 3 minutes of crossing the target; scale-in waited 15 minutes and then removed one task at a time. Adding capacity late costs users; removing it late costs cents, so `autoscaling.tf` sets a 60-second scale-out cooldown and a 300-second scale-in cooldown.
+- **No interruption:** each removed task was drained from the load balancer (30-second deregistration delay) before it stopped, so requests in progress could finish.
+
+![Phase 7 – scale-in: backend back from 3 tasks to 1, one step at a time](docs/screenshots/phase-07-load-test/phase-07-step-4-scale-in.png)
+
+### Rerunning the load test
+
+The whole test is one script, [`loadtest/run-siege.sh`](loadtest/run-siege.sh), run from WSL with the app stack applied and Jenkins running:
+
+```bash
+loadtest/run-siege.sh baseline     # 5 users, up to 1 s pause each, 60 seconds
+loadtest/run-siege.sh load         # 50 users, no pause, 12 minutes (scale-out test)
+loadtest/run-siege.sh load 2M      # the load profile for a shorter time
+```
+
+- It looks up the Jenkins server's IP and the load balancer's address at run time (both change every session), writes the URL list on the Jenkins server over SSH and runs siege there, returning only the summary.
+- It prints no IP addresses, load balancer address or account ID, so its output is safe to share.
+- `set -euo pipefail` stops it at the first failure; a wrong argument exits with a usage message (code 2), and a missing stack or stopped server exits with a clear message (code 1).
+- Watch the scaling while it runs with the `describe-services` loop and check the result with `describe-scaling-activities`, as shown above.
+- **Tested:** the baseline profile reproduced the Phase 7 baseline (100.00% availability, 0 failed).
+
+![Phase 7 – the load-test script: argument checks and a baseline run](docs/screenshots/phase-07-load-test/phase-07-step-5-run-siege-script.png)
