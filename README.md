@@ -926,3 +926,39 @@ The same commit that scanned clean on Monday showed **4 HIGH findings in both im
 - **Result (build #42):** Jenkins rebuilt the layer (`Alpine package refresh: 2026-12-18`) and upgraded `busybox` from `1.37.0-r31` to `1.37.0-r35`, along with OpenSSL, zlib and other libraries frozen since early December. The scan gate passed with **no HIGH findings** (backend none, frontend 7 MEDIUM as before), and the patched images went live: `Live backend version: 058577b`.
 
 ![Phase 7 – daily package refresh: busybox patched, scan gate passed, patched release live](docs/screenshots/phase-07-load-test/phase-07-step-0-fresh-alpine-patches.png)
+
+### Load test: scale-out under heavy traffic
+
+50 simulated users sending requests with no pause for 12 minutes, about 80% to the API (`siege -b --no-parser -c 50 -t 12M -i -f siege-urls-load.txt`; `--no-parser` keeps siege from downloading the page's JavaScript on every request, so the load is CPU, not bandwidth):
+
+| Measure | Baseline | Under load |
+|---|---|---|
+| Transactions | 898 in 1 minute | 1,615,116 in 12 minutes (about 2,240 per second) |
+| Availability | 100.00% | 100.00%, 0 failed |
+| Average response time | under 0.01 s | 0.02 s (longest 2.10 s) |
+| Backend CPU (highest one-minute average) | 1.30% | 57.41% |
+| Backend tasks | 1 | 1 → 3 |
+
+- With one task, the backend's CPU stayed above the 50% target for six one-minute periods in a row. About 6 minutes after the load started (21:58:47, New York time), AlarmHigh fired and Application Auto Scaling set the desired count to 2 (`Setting desired count to 2.`). The new task was running and healthy about 30 seconds later.
+- With two tasks the average fell to about 35–37%, yet a third task was added at 22:01:47 (`Setting desired count to 3.`). CloudWatch delivers the metric a minute or two late, so the policy was most likely still reacting to the minutes above 50%. Adding a little too much, briefly, is the deliberate trade-off of target tracking: scale out fast, scale in slowly.
+- The app never failed: 1.6 million requests, 0 errors, while ECS added two tasks and the load balancer started sending them traffic as soon as they passed their health checks.
+- One task handled about 2,240 requests per second at about 55% CPU; the limit was the load generator, not the app.
+- The frontend stayed at 1 task: serving a small static page costs little CPU, so each service scales on its own load.
+
+![Phase 7 – backend scaled out from 1 to 3 tasks under load; scaling activities](docs/screenshots/phase-07-load-test/phase-07-step-3-scale-out.png)
+
+![Phase 7 – siege under load and backend CPU per minute](docs/screenshots/phase-07-load-test/phase-07-step-3-siege-under-load.png)
+
+### Scale-in: back to one task after the load
+
+| Time (New York) | Backend tasks | What happened |
+|---|---|---|
+| 22:04 | 3 | siege stopped; CPU fell to near 0 |
+| about 22:19 | 3 → 2 | AlarmLow had seen 15 low one-minute periods, about 15 minutes after the load ended |
+| about 22:25 | 2 → 1 | the next scale-in step, about 6 minutes later (300-second cooldown) |
+| from 22:26 | 1 | back at the minimum; the alarms returned to their starting state |
+
+- **Asymmetric by design:** scale-out added two tasks within about 3 minutes of crossing the target; scale-in waited 15 minutes and then removed one task at a time. Adding capacity late costs users; removing it late costs cents, so `autoscaling.tf` sets a 60-second scale-out cooldown and a 300-second scale-in cooldown.
+- **No interruption:** each removed task was drained from the load balancer (30-second deregistration delay) before it stopped, so requests in progress could finish.
+
+![Phase 7 – scale-in: backend back from 3 tasks to 1, one step at a time](docs/screenshots/phase-07-load-test/phase-07-step-4-scale-in.png)
