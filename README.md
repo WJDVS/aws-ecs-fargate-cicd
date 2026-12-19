@@ -1036,3 +1036,7 @@ Until now every push redeployed. Build #48 shows the cost: a README-only commit 
 - **First run (build #49, commit `17ef025`):** both services ran `b1eaba9`; the only changed file was `jenkins/Jenkinsfile`, so the stage chose a full deployment: revisions `:37` → `:38`, live version `17ef025`, `Finished: SUCCESS` in about 3 min 24 s.
 
 ![Phase 8 – Change check: a pipeline change is detected and deployed](docs/screenshots/phase-08-docs-submission/phase-08-step-2a-change-check-deploy.png)
+
+- **Docs-only test (build #50, commit `a97eaf2`, the commit that added this section):** both services ran `17ef025`; the changed files were `README.md` and a screenshot, so Build, Push, Register and Deploy were skipped. Verify live got `SUCCESS` with version `17ef025`, and the build finished `SUCCESS` about 13 seconds after it started (2026-12-19 12:40:56 → 12:41:09 -0500), compared with about 3 min 45 s for the same kind of change in build #48. No new image, revision or rollout was created.
+
+![Phase 8 – a docs-only push: the deploy stages are skipped and the live app is verified](docs/screenshots/phase-08-docs-submission/phase-08-step-2b-docs-skip.png)
