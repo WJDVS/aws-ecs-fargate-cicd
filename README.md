@@ -30,7 +30,7 @@ Each phase builds on the one before it. Documentation is added as the project pr
 | 5 | Create & Push Jenkinsfile | ✅ Complete |
 | 6 | Deploy & Validate | ✅ Complete |
 | 7 | Load Test & Scaling Validation | ✅ Complete |
-| 8 | Documentation & Submission | — |
+| 8 | Documentation & Submission | 🔄 In progress |
 | 9 | Bonus: GitOps with GitHub Actions | — |
 
 ## Repository structure
@@ -42,6 +42,7 @@ aws-ecs-fargate-cicd/
 ├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM, ALB, CloudWatch Logs, ECS, Auto Scaling
 ├── jenkins/              # Jenkins server: IAM trust/permissions policies (Phase 4), Jenkinsfile (Phase 5)
 ├── loadtest/             # siege load-test script, run-siege.sh (Phase 7)
+├── scripts/              # bootstrap.sh: rebuilds the stack at the start of a session (Phase 8)
 ├── docs/
 │   ├── architecture/     # architecture diagram
 │   ├── runbooks/         # tested operational procedures (rollback)
@@ -989,3 +990,27 @@ loadtest/run-siege.sh load 2M      # the load profile for a shorter time
 | CPU tables for the load test came back empty or missed the test minute | Wrong time windows: a relative window ("8 minutes ago") started after the test, and `date -u -d '22:10'` read the time as UTC and, without a date, used UTC's "today", which is already tomorrow on a New York evening | Gave every time with its date, time and offset (`2026-12-14 22:10 -0500`) or recorded the start as a Unix timestamp (`date +%s`), and checked the whole converted timestamp, not only the hour |
 | siege's summary was missing from the output | Through a pipe, siege's per-request lines and its summary can arrive out of order, so `tail` showed request lines instead | Filtered the summary lines with `grep` on the Jenkins server, which also keeps hundreds of thousands of request lines off the SSH connection |
 | The light baseline moved 33.6 MB in one minute; a heavy test would have moved gigabytes | Like a browser, siege reads each page and downloads its 220 KB JavaScript file | Used `--no-parser` for the load test, so 1.6 million requests moved only 274 MB and the load landed on the CPU, which drives scaling |
+
+---
+
+## Phase 8 – Documentation & Submission
+
+**Goal:** make the project easy to run, review and trust: automate the last manual routine, close the gaps found along the way, and prepare the repository to go public.
+
+### Bootstrap script: the session start in one command
+
+Every session starts by rebuilding the stack from code (Phase 3, "Cost control"). That used to be about ten commands typed by hand, and two mistakes were easy to make: forgetting a build argument, and applying images whose scan had found HIGH vulnerabilities (Phase 7). [`scripts/bootstrap.sh`](scripts/bootstrap.sh) runs the whole routine and stops at every failed check:
+
+| Step | What it does |
+|---|---|
+| Preflight | refuses to run with uncommitted changes, so an image tagged with a commit contains exactly that commit |
+| ECR | creates the two repositories (no hourly cost) |
+| Build and push | both images from HEAD with the pipeline's flags and both build arguments (`APP_VERSION`, `APK_REFRESH`); existing tags are skipped |
+| Scan gate | waits for ECR's scans and **stops on any CRITICAL or HIGH finding, before Terraform creates anything billable** |
+| Plan and apply | shows only the `Plan:` line (the full plan contains the account ID) and applies only after I type `yes` |
+| Checks | drift check (`No changes`) and a smoke test: `SUCCESS`, the live version equals the commit, `/` returns 200 |
+
+- It never prints the account ID or the ECR registry address; errors are shown with the account ID redacted.
+- **First real run (commit `5349f7e`):** 4 ECR resources created; both images built, with the daily package refresh upgrading 8 (backend) and 12 (frontend) packages; scans: backend no findings, frontend 7 MEDIUM; `Plan: 33 to add`, then `33 added`; no drift; the live app answered `SUCCESS` with version `5349f7e`.
+
+![Phase 8 – the bootstrap script: build, scan gate, plan, apply and smoke test in one run](docs/screenshots/phase-08-docs-submission/phase-08-step-1-bootstrap-script.png)
