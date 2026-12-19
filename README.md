@@ -784,7 +784,7 @@ One line was added to the page (*"Deployed automatically by Jenkins on every pus
 
 ![Phase 5 – end to end: before, after, and the build that deployed it](docs/screenshots/phase-05-jenkinsfile/phase-05-step-8-end-to-end.png)
 
-**Known limitation:** every push to `main` rebuilds and redeploys, even when only documentation changed. The images come entirely from Docker's cache, but the new commit SHA still produces new tags, new revisions and a rolling deployment of about 3 minutes. Skipping the build and deploy when only docs change is planned for Phase 8.
+**Known limitation:** every push to `main` rebuilds and redeploys, even when only documentation changed. The images come entirely from Docker's cache, but the new commit SHA still produces new tags, new revisions and a rolling deployment of about 3 minutes. Skipping the build and deploy when only docs change is planned for Phase 8. *Resolved in Phase 8: see "Docs-only pushes skip the deploy".*
 
 ### Problems I solved
 
@@ -1014,3 +1014,25 @@ Every session starts by rebuilding the stack from code (Phase 3, "Cost control")
 - **First real run (commit `5349f7e`):** 4 ECR resources created; both images built, with the daily package refresh upgrading 8 (backend) and 12 (frontend) packages; scans: backend no findings, frontend 7 MEDIUM; `Plan: 33 to add`, then `33 added`; no drift; the live app answered `SUCCESS` with version `5349f7e`.
 
 ![Phase 8 – the bootstrap script: build, scan gate, plan, apply and smoke test in one run](docs/screenshots/phase-08-docs-submission/phase-08-step-1-bootstrap-script.png)
+
+### Docs-only pushes skip the deploy
+
+Until now every push redeployed. Build #48 shows the cost: a README-only commit rebuilt both images entirely from Docker's cache, registered new revisions (`:36` → `:37`) and rolled both services, about 3 min 45 s of work that changed nothing. A new **Change check** stage, right after Checkout, decides whether there is anything to deploy:
+
+1. It asks ECS which commit is **live**: the image tag of each service's running task definition (only the tag is printed; the full image address contains the account ID).
+2. It lists the files changed between the live commit and the pushed one (`git diff --name-only <live> HEAD`).
+3. If a file under `backend/`, `frontend/` or `jenkins/` changed, the pipeline builds and deploys as before. Otherwise Build, Push, Register and Deploy are skipped, and a **Verify live** stage checks that the app still answers `SUCCESS` with the live version.
+
+| Situation | Decision | Why |
+|---|---|---|
+| App or pipeline file changed | Deploy | The images or the way they are deployed changed |
+| Only docs or screenshots changed | Skip, verify the live app | Nothing that runs has changed |
+| `FORCE_DEPLOY` ticked (Build with Parameters) | Deploy | A skipped build also skips the daily package refresh; this rebuilds on demand |
+| The two services run different commits | Deploy | A full deploy brings them back in step |
+| The live commit is not in Git history | Deploy | Without a comparison, a skip would be a guess |
+
+- **Compared with the live commit, not the previous one:** a push can hold several commits, and a docs commit on top must not hide a code change underneath.
+- **Safe default:** whenever the answer is unclear, the pipeline deploys. An unnecessary deploy costs minutes; a wrong skip could leave old code running.
+- **First run (build #49, commit `17ef025`):** both services ran `b1eaba9`; the only changed file was `jenkins/Jenkinsfile`, so the stage chose a full deployment: revisions `:37` → `:38`, live version `17ef025`, `Finished: SUCCESS` in about 3 min 24 s.
+
+![Phase 8 – Change check: a pipeline change is detected and deployed](docs/screenshots/phase-08-docs-submission/phase-08-step-2a-change-check-deploy.png)
