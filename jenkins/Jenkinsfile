@@ -11,6 +11,9 @@
 // Phase 6 (6.3d): ECS marks a successful rollout COMPLETED up to a minute or
 // two after "services-stable", so the verify step waits for that state
 // instead of failing a healthy deployment.
+// Phase 8: a "Change check" stage skips Build/Push/Register/Deploy when no
+// file under backend/, frontend/ or jenkins/ changed since the commit that is
+// live, and only verifies the live app (FORCE_DEPLOY overrides it).
 
 pipeline {
   agent any // the Jenkins server itself (single-node setup)
@@ -20,6 +23,13 @@ pipeline {
     timestamps()                                  // time on every log line
     buildDiscarder(logRotator(numToKeepStr: '20')) // keep the last 20 builds
     timeout(time: 30, unit: 'MINUTES')            // a stuck build can't run forever
+  }
+
+  parameters {
+    // "Build with Parameters" -> tick to rebuild and redeploy even when only
+    // documentation changed (for example to pick up the daily package refresh)
+    booleanParam(name: 'FORCE_DEPLOY', defaultValue: false,
+                 description: 'Build and deploy even if no app or pipeline file changed')
   }
 
   environment {
@@ -89,7 +99,76 @@ pipeline {
       }
     }
 
+    stage('Change check') {
+      // Is there anything to deploy? Compares this commit with the commit the
+      // services are running now (their image tag), not only with the previous
+      // commit: one push can contain several commits. Only changes under
+      // backend/, frontend/ or jenkins/ affect the images or the pipeline.
+      // Whenever the answer is unclear, the build deploys (safe default).
+      steps {
+        sh '''
+          set +x
+          set -eu
+          mkdir -p .pipeline
+          decide() { echo "$1" > .pipeline/deploy; }
+
+          if [ "${FORCE_DEPLOY:-false}" = "true" ]; then
+            echo "FORCE_DEPLOY is ticked: full build and deployment"
+            decide yes
+            exit 0
+          fi
+
+          # Image tag (= commit) each service runs now. Task definition ARNs and
+          # image URIs contain the account ID, so only the tag is printed.
+          LIVE=""
+          for APP in backend frontend; do
+            SVC="${PREFIX}-${APP}-service"
+            TD=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SVC" \
+              --query 'services[0].taskDefinition' --output text)
+            TAG=$(aws ecs describe-task-definition --task-definition "$TD" \
+              --query "taskDefinition.containerDefinitions[?name=='${APP}'] | [0].image" \
+              --output text | awk -F: '{print $NF}')
+            echo "$SVC runs image tag $TAG"
+            if [ -z "$LIVE" ]; then
+              LIVE="$TAG"
+            elif [ "$LIVE" != "$TAG" ]; then
+              echo "The services run different commits: full build and deployment"
+              decide yes
+              exit 0
+            fi
+          done
+          echo "$LIVE" > .pipeline/live
+
+          if ! echo "$LIVE" | grep -Eq '^[0-9a-f]{7,40}$' \
+             || ! git cat-file -e "${LIVE}^{commit}" 2>/dev/null; then
+            echo "Live commit $LIVE is not in this repository's history: full build and deployment"
+            decide yes
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "$LIVE" HEAD)
+          RELEVANT=$(echo "$CHANGED" | grep -E '^(backend|frontend|jenkins)/' || true)
+          echo "Changed since the live commit $LIVE: $(echo "$CHANGED" | grep -c . || true) file(s)"
+          echo "$CHANGED" | sed -n '1,20s/^/  /p'
+          if [ -n "$RELEVANT" ]; then
+            echo "App or pipeline files changed: full build and deployment"
+            decide yes
+          else
+            echo "No app or pipeline file changed: build and deployment skipped, the live app is verified instead"
+            decide no
+          fi
+        '''
+        script {
+          env.DEPLOY = readFile('.pipeline/deploy').trim()
+          if (env.DEPLOY != 'yes') {
+            currentBuild.description = "${currentBuild.description} (no app change: not deployed)"
+          }
+        }
+      }
+    }
+
     stage('Build') {
+      when { expression { env.DEPLOY == 'yes' } }
       // Same flags as the manual bootstrap (decision 16):
       //   --pull           always check for patched base images
       //   linux/amd64      Fargate's CPU architecture
@@ -133,6 +212,7 @@ pipeline {
     }
 
     stage('Push') {
+      when { expression { env.DEPLOY == 'yes' } }
       // Tags the local images with their ECR address, pushes them, then waits
       // for ECR's vulnerability scan and blocks the build on CRITICAL or HIGH
       // findings (decision 17). The stage polls for the scan result because
@@ -222,6 +302,7 @@ pipeline {
     }
 
     stage('Register') {
+      when { expression { env.DEPLOY == 'yes' } }
       // Registers a new task-definition revision per app that is identical to
       // the latest one except for the image, which becomes this commit's tag.
       // CPU, memory, ports, logging and the execution role are copied, so they
@@ -302,6 +383,7 @@ pipeline {
     }
 
     stage('Deploy') {
+      when { expression { env.DEPLOY == 'yes' } }
       // Points each service at the revision from Register, waits until ECS
       // reports both services stable, then checks that the new revision is
       // really the one running: the deployment circuit breaker may have rolled
@@ -448,6 +530,30 @@ pipeline {
           fi
 
           echo "Deployed $GIT_SHA: backend and frontend healthy, app answers SUCCESS"
+        '''
+      }
+    }
+
+    stage('Verify live') {
+      // Runs instead of Build/Push/Register/Deploy when nothing needed
+      // deploying: the app must still answer SUCCESS with the live commit.
+      when { expression { env.DEPLOY != 'yes' } }
+      steps {
+        sh '''
+          set +x
+          set -eu
+          LIVE=$(cat .pipeline/live)
+          ALB_DNS=$(aws elbv2 describe-load-balancers --names "${PREFIX}-alb" \
+            --query 'LoadBalancers[0].DNSName' --output text)
+          BODY=$(curl -fsS --max-time 5 "http://${ALB_DNS}/api/guid" || true)
+          MESSAGE=$(echo "$BODY" | jq -r '.message // "none"' 2>/dev/null || echo none)
+          VERSION=$(echo "$BODY" | jq -r '.version // "none"' 2>/dev/null || echo none)
+          echo "GET /api/guid -> message $MESSAGE, version $VERSION (live commit $LIVE)"
+          if [ "$MESSAGE" != "SUCCESS" ] || [ "$VERSION" != "$LIVE" ]; then
+            echo "Verify FAILED: the live app does not answer as expected"
+            exit 1
+          fi
+          echo "Nothing to deploy for $GIT_SHA: $LIVE stays live and answers SUCCESS"
         '''
       }
     }
