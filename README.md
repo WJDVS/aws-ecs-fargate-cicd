@@ -163,9 +163,9 @@ Expected: the page at `http://localhost:3000` shows **SUCCESS** and a GUID. Each
 | Image | Base | Port | Highlights |
 |---|---|---|---|
 | `ecs-fargate-cicd-backend` | `node:24.22.3-alpine` | 8080 | `npm ci --omit=dev` from the lock file, cache-friendly layer order, runs as non-root `node` user, exec-form `CMD` so SIGTERM reaches Node |
-| `ecs-fargate-cicd-frontend` | `node:24.22.3-alpine` → `nginx:1.30.7-alpine` | 80 | Multi-stage build (only `dist/` is shipped), SPA fallback, immutable caching for hashed assets, `no-cache` for `index.html` |
+| `ecs-fargate-cicd-frontend` | `node:24.22.3-alpine` → `nginx:1.30.9-alpine` | 80 | Multi-stage build (only `dist/` is shipped), SPA fallback, immutable caching for hashed assets, `no-cache` for `index.html` |
 
-Base images are pinned to exact versions so every build (laptop, Jenkins, GitHub Actions) starts from the same foundation. (Phase 2 used `nginx:1.30.6-alpine`; Phase 3 moved to `1.30.7` after ECR scanning found CVEs. The size measurements below were taken in Phase 2.)
+Base images are pinned to exact versions so every build (laptop, Jenkins, GitHub Actions) starts from the same foundation. (Phase 2 used `nginx:1.30.6-alpine`; Phase 3 moved to `1.30.7` after ECR scanning found CVEs, and Phase 8 to `1.30.9` for the same reason. The size measurements below were taken in Phase 2.)
 
 The multi-stage build cut the frontend image from **344 MB** (build stage: Node, source and `node_modules`) to **93 MB** (nginx and static files only), about **73% smaller**. Smaller images push to ECR faster and start faster on Fargate when Auto Scaling adds tasks.
 
@@ -307,7 +307,7 @@ ECR scan results before (`b2fb9b5`) and after (`3b09e6e`) the fix. The backend's
 
 ![Phase 3 – ECR scan before and after remediation](docs/screenshots/phase-03-terraform/phase-03-step-5-ecr-scan-before-after.png)
 
-**Accepted risk:** CVE-2026-132779 (MEDIUM) in nginx 1.30.7. No fixed stable release was available at scan time (2026-12-01). It only affects servers configured with TLS 1.3 early data (`ssl_early_data on`). This nginx serves plain HTTP on port 80 behind the ALB with no TLS configuration at all (`grep -n "ssl\|listen" frontend/nginx.conf` shows only `listen 80;`), so the vulnerable code path is unreachable. ECR rescans every push, so it will be rechecked on each build.
+**Accepted risk:** CVE-2026-132779 (MEDIUM) in nginx 1.30.7. No fixed stable release was available at scan time (2026-12-01). It only affects servers configured with TLS 1.3 early data (`ssl_early_data on`). This nginx serves plain HTTP on port 80 behind the ALB with no TLS configuration at all (`grep -n "ssl\|listen" frontend/nginx.conf` shows only `listen 80;`), so the vulnerable code path is unreachable. ECR rescans every push, so it will be rechecked on each build. *Update (Phase 8): resolved. By December this finding had grown to 7 MEDIUM findings in nginx 1.30.7, and all 7 were fixed by moving to `nginx:1.30.9-alpine` (see "Seven MEDIUM findings, one pinned package" in Phase 8).*
 
 **Trade-off:** `apk upgrade` means builds on different days can contain slightly different package versions. Every build is still captured as an immutable, SHA-tagged image and scanned on push, so what is deployed never changes silently. The fully reproducible alternative is to bump pinned base-image versions regularly with a tool such as Dependabot or Renovate.
 
@@ -1113,3 +1113,22 @@ When a repository becomes public, every commit in its history becomes public too
 ![Phase 8 – history sweep: account ID, forbidden files and IP addresses](docs/screenshots/phase-08-docs-submission/phase-08-step-6b-history-sweep.png)
 
 ![Phase 8 – OCR check of all 62 screenshots](docs/screenshots/phase-08-docs-submission/phase-08-step-6c-screenshot-ocr.png)
+
+### Seven MEDIUM findings, one pinned package
+
+Since about 2026-12-10 the scan gate had passed every frontend image with **7 MEDIUM** findings, while this README still described the single MEDIUM accepted in Phase 3. MEDIUM findings don't block deployments by design (only CRITICAL and HIGH do), so they need a human triage before going public:
+
+| Question | Answer |
+|---|---|
+| What are they? | all 7 in **one package, `nginx 1.30.7-r1`**: the TLS early-data CVE accepted in Phase 3, plus six published since |
+| Is there a fix? | yes: `apk version -l "<"` inside the image listed only `nginx-1.30.7-r1 < 1.30.9-r0` (everything else was current) |
+| Why didn't the daily package refresh install it? | the official nginx image installs nginx **pinned to an exact version** in Alpine's package list (`/etc/apk/world` contains `nginx=1.30.7-r1` and five pinned `nginx-module-…` lines), and `apk upgrade` never moves a pinned package. The Phase 7 refresh updated busybox, OpenSSL and the rest, but could not touch nginx |
+| Fix | raise the base image tag: `FROM nginx:1.30.9-alpine` (commit `04ea88f`, with a comment explaining why `apk upgrade` can't do this job) |
+| Result | rebuilt and rescanned with `scripts/bootstrap.sh`: frontend scan `COMPLETE` with **no findings** (`{}`), `nginx version: nginx/1.30.9`, `nginx=1.30.9-r1` |
+
+- **Lesson:** a daily `apk upgrade` covers unpinned packages only. Pinned base-image packages need their own update path: a regular tag bump, ideally automated with Dependabot or Renovate.
+- The next pipeline run deploys it automatically: the Change check sees a change under `frontend/`.
+
+![Phase 8 – before: 7 MEDIUM findings, all in nginx 1.30.7](docs/screenshots/phase-08-docs-submission/phase-08-step-4b-medium-findings-before.png)
+
+![Phase 8 – after: nginx 1.30.9, no findings](docs/screenshots/phase-08-docs-submission/phase-08-step-4b-nginx-upgrade.png)
