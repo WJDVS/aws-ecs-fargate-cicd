@@ -1040,3 +1040,23 @@ Until now every push redeployed. Build #48 shows the cost: a README-only commit 
 - **Docs-only test (build #50, commit `a97eaf2`, the commit that added this section):** both services ran `17ef025`; the changed files were `README.md` and a screenshot, so Build, Push, Register and Deploy were skipped. Verify live got `SUCCESS` with version `17ef025`, and the build finished `SUCCESS` about 13 seconds after it started (2026-12-19 12:40:56 → 12:41:09 -0500), compared with about 3 min 45 s for the same kind of change in build #48. No new image, revision or rollout was created.
 
 ![Phase 8 – a docs-only push: the deploy stages are skipped and the live app is verified](docs/screenshots/phase-08-docs-submission/phase-08-step-2b-docs-skip.png)
+
+### Jenkins maintenance: disk, plugins and a forced deploy
+
+A CI server is long-lived infrastructure: it collects build leftovers and falls behind on security updates, and it holds deploy permissions, which makes it a target. Routine maintenance, measured before and after:
+
+| Task | Before | After |
+|---|---|---|
+| Root disk (`df -h /`) | 28 GB, 4.4 GB used (16%) | 4.4 GB used (16%) |
+| Docker image tags | 77 | 6 |
+| Plugin updates waiting | 21 | none ("No updates available") |
+
+- **Pruning (data older than 24 hours only, so today's build cache stays):** 71 of 77 image tags were removed, but only about 5 MB was freed (960 kB of images, 4.3 MB of build cache). Images built from the same Dockerfiles share almost every layer, so most tags were labels on the same data. `docker system df` even showed a negative "reclaimable" value (-545%) before the prune, because it cannot attribute shared layers. The lesson: judge disk health by bytes on disk (`df -h`), not by image counts. At 16% the disk was healthy.
+- **Plugins:** 21 updates, including Git, Credentials, Pipeline and Timestamper, installed with a restart once no build was running. Jenkins came back at 2026-12-19 18:34:13 -0500 (`systemctl show jenkins -p ActiveEnterTimestamp`). If an update had broken something, each plugin's **Downgrade** button is the rollback.
+- **Proof after the restart (build #52, commit `e3d8657`):** a manual run with `FORCE_DEPLOY` ticked. The Change check printed `FORCE_DEPLOY is ticked: full build and deployment`, and the pipeline built, scanned, registered `:38` → `:39` and deployed, with live version `e3d8657` and `Finished: SUCCESS` in about 3 min 34 s. One run proved both the updated plugins and the force path of the Change check.
+
+![Phase 8 – Jenkins disk before and after pruning old Docker data](docs/screenshots/phase-08-docs-submission/phase-08-step-3a-disk-prune.png)
+
+![Phase 8 – all plugin updates installed](docs/screenshots/phase-08-docs-submission/phase-08-step-3b-plugins-updated.png)
+
+![Phase 8 – a forced deploy after the plugin updates](docs/screenshots/phase-08-docs-submission/phase-08-step-3c-force-deploy.png)
