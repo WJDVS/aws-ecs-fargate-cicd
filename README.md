@@ -44,7 +44,7 @@ aws-ecs-fargate-cicd/
 ├── loadtest/             # siege load-test script, run-siege.sh (Phase 7)
 ├── scripts/              # bootstrap.sh: rebuilds the stack at the start of a session (Phase 8)
 ├── docs/
-│   ├── architecture/     # architecture diagram
+│   ├── architecture/     # architecture diagram: SVG source + rendered PNG (Phase 8)
 │   ├── runbooks/         # tested operational procedures (rollback)
 │   └── screenshots/      # evidence for each phase
 ├── docker-compose.yml    # runs both containers locally, routing like the ALB
@@ -1060,3 +1060,11 @@ A CI server is long-lived infrastructure: it collects build leftovers and falls 
 ![Phase 8 – all plugin updates installed](docs/screenshots/phase-08-docs-submission/phase-08-step-3b-plugins-updated.png)
 
 ![Phase 8 – a forced deploy after the plugin updates](docs/screenshots/phase-08-docs-submission/phase-08-step-3c-force-deploy.png)
+
+### Architecture diagram: updated and kept as code
+
+The diagram at the top of this README had drifted from the code: it said `-svc` where the services are called `-service`, `-cpu50` where the scaling policies are called `-cpu-target-tracking`, it showed an Elastic IP that the project decided not to use (Phase 4), and its pipeline listed only five stages. The updated version keeps the same layout and fixes all of that:
+
+- **Real names** from Terraform and the Jenkinsfile, the seven pipeline stages including the Change check, the bootstrap script on the laptop, and "no Elastic IP: stopped between sessions" on Jenkins.
+- **Source in Git:** [`docs/architecture/architecture-diagram.svg`](docs/architecture/architecture-diagram.svg) is a plain-text SVG, so an architecture change is a readable diff. The PNG is rendered from it with `rsvg-convert -w 2040 docs/architecture/architecture-diagram.svg -o docs/architecture/architecture-diagram.png`.
+- Nothing account-specific is in it: the state bucket is shown as `ecs-fargate-cicd-tfstate-<account-id>`, and no IP addresses or DNS names appear.
