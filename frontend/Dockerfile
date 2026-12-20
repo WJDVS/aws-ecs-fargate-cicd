@@ -16,8 +16,9 @@ RUN npm run build
 
 # ---------- Stage 2: serve the built files with nginx ----------
 # Only this stage ends up in the final image: no Node, no source, no node_modules.
-# 1.30.7 = stable release with fixes for CVEs found by ECR scanning in 1.30.6.
-FROM nginx:1.30.7-alpine
+# 1.30.9: 1.30.7 had 7 MEDIUM CVEs. The base image pins the nginx package,
+# so the daily "apk upgrade" below cannot update it: raise this tag instead.
+FROM nginx:1.30.9-alpine
 
 # Apply the latest Alpine security patches (e.g. openssl, zlib, libxml2,
 # libxslt) on top of the pinned base image. Every pushed image is scanned.
