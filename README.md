@@ -6,9 +6,24 @@ This project takes a two-tier web app (a React frontend served by nginx and a No
 
 When the frontend reaches the backend, the page shows **SUCCESS** plus a GUID. That same check proves every phase works, from my laptop to the cloud.
 
+## At a glance
+
+| What | Result | Where |
+|---|---|---|
+| Push to live | `git push` → built, scanned and live on ECS Fargate in about 3½ minutes, with no manual steps | Phase 5 |
+| Docs-only push | build and deploy skipped, live app verified in about 13 seconds | Phase 8 |
+| Security gate | every image scanned in ECR; a CRITICAL or HIGH finding blocks the deploy (it caught a stale `busybox` package) | Phases 5, 7 |
+| Auto Scaling | 1.6 million requests in 12 minutes, **0 failed**; backend scaled 1 → 3 tasks and back to 1 | Phase 7 |
+| Failure drill | a deliberately broken release was rolled back automatically by the ECS circuit breaker | Phase 6 |
+| Which version is live | the API and the page show the commit SHA; the pipeline fails if it doesn't match | Phase 6 |
+| Cost | everything is destroyed after each session and rebuilt with one command (`scripts/bootstrap.sh`); idle cost ≈ $2.40/month (the stopped Jenkins disk) | Phases 3, 4, 8 |
+| Credentials | no access keys anywhere: IAM roles for Jenkins and ECS, a least-privilege Jenkins policy, HMAC-signed webhooks; full-history security audit before going public | Phases 4, 8 |
+
+**Stack:** AWS (ECS Fargate, ECR, ALB, VPC, IAM, CloudWatch, Application Auto Scaling, S3) · Terraform · Docker · Jenkins · Node.js + Express · React + Vite + nginx · siege · GitHub
+
 ## Architecture
 
-> **Status:** this is the target architecture. It is being built phase by phase; see [Phases](#phases) for what is complete.
+> Everything in this diagram has been built, deployed and tested; each phase section below shows the evidence.
 
 ![Architecture](docs/architecture/architecture-diagram.png)
 
@@ -19,7 +34,7 @@ When the frontend reaches the backend, the page shows **SUCCESS** plus a GUID. T
 
 ## Phases
 
-Each phase builds on the one before it. Documentation is added as the project progresses.
+Each phase builds on the one before it. Every phase section lists what was built, how it was verified (screenshots and logs) and the problems solved along the way.
 
 | Phase | Title | Status |
 |---|---|---|
@@ -331,7 +346,13 @@ Nothing in Part A is billed by the hour. It is still destroyed at the end of eve
 
 Only three things in Part B are billed by the hour: the Application Load Balancer, the running Fargate tasks, and the public IPv4 addresses they use. To pay nothing between working sessions, **everything Terraform manages is destroyed at the end of each session**, including the VPC, ECR repositories and images. Only the S3 state bucket (created outside Terraform, fractions of a cent per month) persists.
 
-Each session therefore starts by rebuilding from code:
+Each session therefore starts by rebuilding from code. Since Phase 8 that is one command, which adds a scan gate, the build arguments added in Phases 6–7, a drift check and a smoke test:
+
+```bash
+./scripts/bootstrap.sh
+```
+
+The manual routine it replaced (Phase 3, kept for reference):
 
 ```bash
 # 1. Recreate the image repositories first (ECS needs images before services can start)
@@ -574,7 +595,7 @@ ssh -i ~/.ssh/ecs-fargate-cicd-jenkins-key ubuntu@"$JENKINS_IP" 'sudo test -f /v
 
 ### GitHub access: read-only fine-grained token
 
-The repository is private, so Jenkins clones it with a **fine-grained personal access token** limited to exactly what the Checkout stage needs:
+The repository was private while the project was built, so Jenkins clones it with a **fine-grained personal access token** limited to exactly what the Checkout stage needs. (A public repository needs no token; it is removed after publishing, see "Security audit before going public" in Phase 8.)
 
 | Setting | Value |
 |---|---|
@@ -584,7 +605,7 @@ The repository is private, so Jenkins clones it with a **fine-grained personal a
 | Stored as | Jenkins credential `github-pat` (Username with password), encrypted on disk, masked in logs |
 
 - The webhook is created by hand (not by Jenkins), so the token never needs admin or write rights.
-- Verified with Jenkins's Git connection check: without the credential the private repository is refused (*Authentication failed*); with `github-pat` the check passes.
+- Verified with Jenkins's Git connection check (while the repository was private): without the credential the repository is refused (*Authentication failed*); with `github-pat` the check passes.
 - The value is never written to a file, terminal or screenshot; `credentials.xml` stores it encrypted (`{…}`).
 - Alternative considered: a read-only **deploy key** (SSH, single repository, no expiry). The fine-grained token was chosen for HTTPS on port 443 and a built-in expiry.
 
@@ -923,7 +944,7 @@ The same commit that scanned clean on Monday showed **4 HIGH findings in both im
 - **Why the images didn't get it:** both Dockerfiles run `apk upgrade` to install new patches, but Docker reuses a cached layer whenever the instruction and the layer below it are unchanged. `--pull` only refreshes the base image, so the "upgrade" layer stayed frozen at the day it was first built, on my laptop and on Jenkins alike (`RUN apk upgrade --no-cache … CACHED`).
 - **Fix:** a build argument `APK_REFRESH`, set by Jenkins to the current UTC date and used in the `RUN apk upgrade` line, makes Docker rebuild that layer once a day. A local test build with today's date installed `busybox-1.37.0-r35`.
 - **Trade-off:** the first build each day takes about a minute longer, because the backend's dependency layer is rebuilt too; later builds that day stay cached.
-- **Gap noted for Phase 8:** the manual bootstrap has no scan gate of its own, so these images were briefly deployed before the pipeline caught them.
+- **Gap noted for Phase 8:** the manual bootstrap has no scan gate of its own, so these images were briefly deployed before the pipeline caught them. *Closed in Phase 8: `scripts/bootstrap.sh` stops on CRITICAL or HIGH findings before anything billable is created.*
 - **Result (build #42):** Jenkins rebuilt the layer (`Alpine package refresh: 2026-12-18`) and upgraded `busybox` from `1.37.0-r31` to `1.37.0-r35`, along with OpenSSL, zlib and other libraries frozen since early December. The scan gate passed with **no HIGH findings** (backend none, frontend 7 MEDIUM as before), and the patched images went live: `Live backend version: 058577b`.
 
 ![Phase 7 – daily package refresh: busybox patched, scan gate passed, patched release live](docs/screenshots/phase-07-load-test/phase-07-step-0-fresh-alpine-patches.png)
