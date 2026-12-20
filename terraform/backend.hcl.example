@@ -1,4 +1,4 @@
 # Copy to backend.hcl (which is git-ignored) and put in your own account ID:
 #   cp backend.hcl.example backend.hcl
 # Then: terraform init -backend-config=backend.hcl
-bucket = "ecs-fargate-cicd-tfstate-891612560987"
+bucket = "ecs-fargate-cicd-tfstate-<your-aws-account-id>"
