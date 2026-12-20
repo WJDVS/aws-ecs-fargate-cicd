@@ -45,7 +45,7 @@ Each phase builds on the one before it. Every phase section lists what was built
 | 5 | Create & Push Jenkinsfile | ✅ Complete |
 | 6 | Deploy & Validate | ✅ Complete |
 | 7 | Load Test & Scaling Validation | ✅ Complete |
-| 8 | Documentation & Submission | 🔄 In progress |
+| 8 | Documentation & Submission | ✅ Complete |
 | 9 | Bonus: GitOps with GitHub Actions | — |
 
 ## Repository structure
@@ -1132,3 +1132,23 @@ Since about 2026-12-10 the scan gate had passed every frontend image with **7 ME
 ![Phase 8 – before: 7 MEDIUM findings, all in nginx 1.30.7](docs/screenshots/phase-08-docs-submission/phase-08-step-4b-medium-findings-before.png)
 
 ![Phase 8 – after: nginx 1.30.9, no findings](docs/screenshots/phase-08-docs-submission/phase-08-step-4b-nginx-upgrade.png)
+
+### Going public
+
+The repository was made public on 2026-12-19, after the audit was rerun on the exact state being published: gitleaks scanned 74 commits with no leaks, and no current file contains the account ID.
+
+- **GitHub's own protection is on:** secret scanning with push protection (a push containing a known secret format is rejected) and Dependabot alerts (known vulnerabilities in dependencies, the automated version of the pinned-package lesson above).
+- **Public is safe for this pipeline:** Jenkins builds only pushes to `main`, the webhook sends push events only, and only the owner can push to `main`. Forks and pull requests never run code on Jenkins, and the repository contains no credentials.
+- **At the next Jenkins session:** the read-only GitHub token is removed (a public repository needs none), and the first pipeline run deploys nginx 1.30.9, because the Change check sees a change under `frontend/`.
+- `.gitattributes` tells GitHub's language statistics that `*.tpl` (the IAM policy template) is JSON, not the Smarty template language.
+
+### Problems I solved
+
+| Problem | Cause | Fix |
+|---|---|---|
+| A README-only push redeployed both services (about 3 min 45 s, new revisions, rolling deployment) | The pipeline built and deployed every push, whatever it changed | A Change check compares the pushed commit with the commit ECS runs and skips Build to Deploy when nothing under `backend/`, `frontend/` or `jenkins/` changed; docs-only pushes now take 11–13 seconds, and `FORCE_DEPLOY` rebuilds on demand |
+| The session bootstrap could deploy images with HIGH findings (Phase 7) | About ten manual commands with no scan gate, and easy-to-forget build arguments | `scripts/bootstrap.sh` builds with every argument, stops on CRITICAL or HIGH before anything billable is created, and asks for a typed `yes` |
+| Pruning 71 of 77 Docker image tags on Jenkins freed only about 5 MB | Images built from the same Dockerfiles share almost every layer | Judged disk health by bytes on disk (`df -h`, 16%), not image counts, and kept today's build cache |
+| The real AWS account ID was in `terraform/backend.hcl.example` since Phase 3 | The real bucket name was typed into the example file instead of the placeholder; gitleaks ignores it because it is not a credential | Found by a targeted history search; placeholder restored; history kept (not a secret per AWS, and rewriting would break the commit SHAs this README cites) |
+| 7 MEDIUM findings that the daily package refresh never fixed | The official nginx image pins the nginx package in `/etc/apk/world`, and `apk upgrade` never moves a pinned package | Raised the base image to `nginx:1.30.9-alpine`; the rescan showed no findings |
+| The architecture diagram had drifted from the code (`-svc`, `-cpu50`, an Elastic IP never used, five pipeline stages) | A static image doesn't update itself when decisions change | Redrawn with the real names and the Phase 8 additions; the source is a plain-text SVG kept next to the PNG |
