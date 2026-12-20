@@ -1068,3 +1068,27 @@ The diagram at the top of this README had drifted from the code: it said `-svc` 
 - **Real names** from Terraform and the Jenkinsfile, the seven pipeline stages including the Change check, the bootstrap script on the laptop, and "no Elastic IP: stopped between sessions" on Jenkins.
 - **Source in Git:** [`docs/architecture/architecture-diagram.svg`](docs/architecture/architecture-diagram.svg) is a plain-text SVG, so an architecture change is a readable diff. The PNG is rendered from it with `rsvg-convert -w 2040 docs/architecture/architecture-diagram.svg -o docs/architecture/architecture-diagram.png`.
 - Nothing account-specific is in it: the state bucket is shown as `ecs-fargate-cicd-tfstate-<account-id>`, and no IP addresses or DNS names appear.
+
+### Security audit before going public
+
+When a repository becomes public, every commit in its history becomes public too, not only the current files. So before publishing, the whole history and every screenshot were checked:
+
+| Check | How | Result |
+|---|---|---|
+| Secrets (access keys, tokens, private keys) in any commit | [gitleaks](https://github.com/gitleaks/gitleaks) in Docker, with `--redact` so a finding can't be printed | 69 commits scanned, **no leaks found** |
+| AWS account ID in any file of any commit | `git grep` across `git rev-list --all`; the ID is kept in a shell variable and never printed | **found** in `terraform/backend.hcl.example` since `979f566` (Phase 3); fixed in `6c38456`; current files: 0 |
+| Account ID in commit messages | `git log --all --format=%B` | 0 |
+| Files that must never be committed (Terraform state, saved plans, `backend.hcl`, SSH keys, `.env`) | `git log --all -- <paths>` | none, ever |
+| IP addresses in any text file of any commit | `git grep` with an IPv4 pattern | only `0.0.0.0/0`, `127.0.0.1`, `10.0.0.0/16` and its two subnets |
+| Account ID, 12-digit numbers and IP addresses in all 62 screenshots | Tesseract OCR turned every image into text, then the same searches (addresses printed masked) | account ID 0, no 12-digit numbers; the flagged addresses were checked by eye: private task IPs, the diagram's ranges, a Java version (`21.0.13.1`) and an OCR misread of `0.0.0.0/0`. No home or Jenkins IP |
+
+- **The finding:** the example file for the Terraform backend held the real bucket name, which contains the account ID, instead of the `<your-aws-account-id>` placeholder. gitleaks did not flag it because its rules look for credentials, and an account ID is not one; the targeted search did. That is why the audit combines both.
+- **Fixed forward, history kept:** AWS documents account IDs as not secret, sensitive or confidential, so there is nothing to revoke. Rewriting the history would change every commit SHA since 2026-12-01, and this README's evidence (image tags, build results, live versions) points to those SHAs. The current files are clean, and the old versions are an accepted, documented risk.
+- **Load balancer DNS names** appear in two Phase 3 screenshots. They contain a random ID, not the account ID, and those load balancers no longer exist (the stack is destroyed every session).
+- **GitHub token:** Jenkins clones the repository with a read-only, single-repository token (`github-pat`). A public repository can be cloned without one, so the token is removed at the next Jenkins session (job credential set to none, Jenkins credential and GitHub token deleted). Until then it can only read this repository, and it expires by itself after 60 days.
+
+![Phase 8 – gitleaks: no secrets in 69 commits](docs/screenshots/phase-08-docs-submission/phase-08-step-6a-gitleaks.png)
+
+![Phase 8 – history sweep: account ID, forbidden files and IP addresses](docs/screenshots/phase-08-docs-submission/phase-08-step-6b-history-sweep.png)
+
+![Phase 8 – OCR check of all 62 screenshots](docs/screenshots/phase-08-docs-submission/phase-08-step-6c-screenshot-ocr.png)
