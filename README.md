@@ -46,7 +46,7 @@ Each phase builds on the one before it. Every phase section lists what was built
 | 6 | Deploy & Validate | ✅ Complete |
 | 7 | Load Test & Scaling Validation | ✅ Complete |
 | 8 | Documentation & Submission | ✅ Complete |
-| 9 | Bonus: GitOps with GitHub Actions | — |
+| 9 | Bonus: GitOps with GitHub Actions | 🔄 In progress |
 
 ## Repository structure
 
@@ -1152,3 +1152,22 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 | The real AWS account ID was in `terraform/backend.hcl.example` since Phase 3 | The real bucket name was typed into the example file instead of the placeholder; gitleaks ignores it because it is not a credential | Found by a targeted history search; placeholder restored; history kept (not a secret per AWS, and rewriting would break the commit SHAs this README cites) |
 | 7 MEDIUM findings that the daily package refresh never fixed | The official nginx image pins the nginx package in `/etc/apk/world`, and `apk upgrade` never moves a pinned package | Raised the base image to `nginx:1.30.9-alpine`; the rescan showed no findings |
 | The architecture diagram had drifted from the code (`-svc`, `-cpu50`, an Elastic IP never used, five pipeline stages) | A static image doesn't update itself when decisions change | Redrawn with the real names and the Phase 8 additions; the source is a plain-text SVG kept next to the PNG |
+
+---
+
+## Phase 9 – Bonus: GitOps with GitHub Actions
+
+**Goal:** a second, independent CI/CD path. GitHub Actions builds, scans and deploys the same app to the same ECS services on every push to the `gitops` branch, and it reaches AWS through **OIDC** instead of stored credentials: GitHub proves which repository and branch a workflow runs for, and AWS returns temporary credentials that expire after about an hour.
+
+### Design decisions
+
+| Decision | Choice | Why |
+|---|---|---|
+| Trigger | Push to `gitops` only (no `pull_request` trigger) | `main` stays with Jenkins; forks and pull requests can never run the workflow |
+| Default deployer | Jenkins on `main`; GitHub Actions only while testing `gitops` | One deployer at a time. If ECS runs a `gitops` commit, the next Jenkins run sees a different live commit and redeploys `main` (the Phase 8 Change check) |
+| AWS access | OIDC role `ecs-fargate-cicd-github-actions-role`, trusted only for `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops` | No access keys stored in GitHub; another branch or repository cannot assume the role |
+| OIDC provider | Created by this project's Terraform | An account can hold only one provider per URL; the preflight showed none existed, so nothing else depends on it |
+| Workflow | One self-contained file, `.github/workflows/ecs-fargate-cicd-deploy.yml`, mirroring the Jenkinsfile stages | Easy to compare side by side; the proven Jenkinsfile stays untouched |
+| Tooling | Terraform v1.17.2, AWS provider v6.74.0 (unchanged) | No upgrades in the middle of a phase |
+
+![Phase 9 – preflight: no GitHub OIDC provider yet, role name free](docs/screenshots/phase-09-github-actions/phase-09-step-0-oidc-preflight.png)
