@@ -1270,3 +1270,7 @@ With both fixes in place, the next push to `gitops` deployed end to end. OIDC ga
 **Verified from AWS, not just from the green tick.** Both services run the new task definition revisions with image tag `b2ff65e`, each has a single deployment with rollout `COMPLETED`, and the revisions were registered by `ecs-fargate-cicd-github-actions-role`. AWS's own record shows that GitHub Actions, not Jenkins, made the change. The app answers `SUCCESS` with version `b2ff65e`.
 
 ![Phase 9 – AWS side: services on the gitops commit, rollout COMPLETED, registered by the GitHub Actions role](docs/screenshots/phase-09-github-actions/phase-09-step-4e-aws-verify.png)
+
+**Negative test: another branch is refused.** A throwaway branch, `oidc-negative-test`, changed only the workflow's trigger to itself and was pushed. GitHub ran the same workflow, but this time the token's `sub` named `refs/heads/oidc-negative-test`. AWS refused it at the credentials step with `Not authorized to perform sts:AssumeRoleWithWebIdentity`, and no step after it ran. The exact-match trust policy lets in `gitops` and nothing else. The branch was deleted without being merged.
+
+![Phase 9 – negative test: the role refuses a token from another branch](docs/screenshots/phase-09-github-actions/phase-09-step-4f-negative-test.png)
