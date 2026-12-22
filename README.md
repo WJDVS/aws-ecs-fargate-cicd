@@ -1237,3 +1237,8 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 The first run against real AWS, checked from both sides: a push to `gitops` must deploy, and any other branch must be refused.
 
 ![Phase 9 – preflight before the real test: clean repo at ba0a50f, nothing running in AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4a-preflight.png)
+
+**Bootstrap.** `scripts/bootstrap.sh` rebuilt the stack from commit `b4aafa1`. A fresh plan now has **36 resources instead of 33**: the three new ones are the GitHub OIDC provider, the deploy role and its policy. The script's hint line still said 33; it is corrected in step 9.5.
+
+![Phase 9 – bootstrap: 36 resources including the GitHub OIDC provider and deploy role, smoke test SUCCESS](docs/screenshots/phase-09-github-actions/phase-09-step-4b-bootstrap.png)
+
