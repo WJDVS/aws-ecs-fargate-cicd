@@ -58,6 +58,7 @@ aws-ecs-fargate-cicd/
 ├── jenkins/              # Jenkins server: IAM trust/permissions policies (Phase 4), Jenkinsfile (Phase 5)
 ├── loadtest/             # siege load-test script, run-siege.sh (Phase 7)
 ├── scripts/              # bootstrap.sh: rebuilds the stack at the start of a session (Phase 8)
+├── .github/workflows/    # GitHub Actions pipeline for the gitops branch (Phase 9)
 ├── docs/
 │   ├── architecture/     # architecture diagram: SVG source + rendered PNG (Phase 8)
 │   ├── runbooks/         # tested operational procedures (rollback)
@@ -1188,3 +1189,32 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 - **Checked before anything exists:** `terraform validate` passed, and `terraform plan` showed the three new resources on top of the usual 37 (`Plan: 40 to add`).
 
 ![Phase 9 – the OIDC provider, role and policy in the Terraform plan](docs/screenshots/phase-09-github-actions/phase-09-step-1-oidc-plan.png)
+
+### The workflow
+
+[`.github/workflows/ecs-fargate-cicd-deploy.yml`](.github/workflows/ecs-fargate-cicd-deploy.yml) runs the same stages as the Jenkinsfile, on GitHub's machines instead of mine:
+
+| GitHub Actions | What it means | Jenkins equivalent here |
+|---|---|---|
+| Workflow (`on: push: branches: [gitops]`) | One YAML file = one pipeline, started by a push to `gitops` | The job `ecs-fargate-cicd-pipeline`, started by the webhook for pushes to `main` |
+| Runner (`ubuntu-24.04`) | A fresh virtual machine for every run, deleted afterwards | The EC2 instance `ecs-fargate-cicd-jenkins`, which I patch and stop |
+| Steps and actions | Shell scripts (`run:`) and reusable building blocks (`uses:`) | Stages with `sh` scripts, and plugins |
+| Secret `AWS_ACCOUNT_ID` | Encrypted value, masked as `***` in every log | Manual `sed` redaction of the account ID |
+| OIDC role | Temporary credentials for each run | The instance role |
+
+| Step | What it does |
+|---|---|
+| Checkout, image tag | Code without stored Git credentials; the 7-character commit SHA as the image tag |
+| AWS credentials through OIDC | `aws-actions/configure-aws-credentials` exchanges GitHub's token for one-hour credentials; `allowed-account-ids` refuses any other AWS account |
+| Preflight | Stops unless the identity is `ecs-fargate-cicd-github-actions-role` and both services are `ACTIVE` |
+| Build | Same flags and build arguments as Jenkins (`linux/amd64`, `APK_REFRESH`, backend `APP_VERSION`) |
+| Push and scan gate | Skips a tag already in ECR; waits for the scan; fails on CRITICAL or HIGH |
+| Register, Deploy | Copies the latest task definition with only the image changed, deploys, waits for stability and checks the rollout `COMPLETED` |
+| Smoke test | `/api/guid` answers `SUCCESS` with the deployed commit as its version, and `/` returns 200 |
+
+- **Small supply chain:** only two third-party actions (`actions/checkout`, `aws-actions/configure-aws-credentials`); ECR login, push, register and deploy are plain AWS CLI, as in Jenkins.
+- **Least privilege on GitHub's side too:** `permissions: id-token: write, contents: read`, no `pull_request` trigger, and a `concurrency` group so two runs never deploy at once.
+- **The secret reaches scripts through `env:`,** never pasted into the script text, as GitHub recommends against script injection.
+- **Linted before it ever ran:** [actionlint](https://github.com/rhysd/actionlint), which also runs shellcheck on every script, reports no issues.
+
+![Phase 9 – the workflow passes actionlint](docs/screenshots/phase-09-github-actions/phase-09-step-2-actionlint.png)

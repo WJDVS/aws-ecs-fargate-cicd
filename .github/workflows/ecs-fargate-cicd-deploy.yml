@@ -1,0 +1,289 @@
+# aws-ecs-fargate-cicd: GitHub Actions deployment pipeline (Phase 9, bonus).
+#
+# A second, independent path to the same ECS services. It runs only for a
+# push to the gitops branch; main stays with Jenkins, which remains the
+# default deployer (one deployer at a time).
+#
+# AWS access uses OIDC: GitHub issues this run a short-lived identity token,
+# and the role ecs-fargate-cicd-github-actions-role accepts it only for this
+# repository's gitops branch (terraform/github-oidc.tf). No access keys exist.
+#
+# The stages mirror jenkins/Jenkinsfile: Preflight, Build, Push + scan gate,
+# Register, Deploy, Smoke test. The account ID is stored as the repository
+# secret AWS_ACCOUNT_ID, so GitHub masks it (***) wherever it would appear.
+
+name: ecs-fargate-cicd-deploy
+
+on:
+  push:
+    branches: [gitops] # never pull_request: forks can't run this workflow
+
+# The automatic GITHUB_TOKEN gets only what this workflow needs.
+permissions:
+  id-token: write # request the OIDC token for AWS
+  contents: read  # check out the code
+
+# Never run two deployments at once; a newer push waits for the running one.
+concurrency:
+  group: ecs-fargate-cicd-deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  PREFIX: ecs-fargate-cicd
+  CLUSTER: ecs-fargate-cicd-cluster
+
+jobs:
+  deploy:
+    name: Build, scan and deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false # the workflow never pushes to Git
+
+      - name: Image tag (short commit SHA)
+        run: |
+          set -eu
+          GIT_SHA=$(git rev-parse --short=7 HEAD)
+          [[ "$GIT_SHA" =~ ^[0-9a-f]{7}$ ]]
+          echo "GIT_SHA=$GIT_SHA" >> "$GITHUB_ENV"
+          echo "Image tag for this run: $GIT_SHA"
+          git log -1 --pretty='Commit:  %H%nAuthor:  %an%nDate:    %cI%nMessage: %s'
+
+      - name: AWS credentials through OIDC (no stored keys)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/ecs-fargate-cicd-github-actions-role
+          role-session-name: ecs-fargate-cicd-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+
+      - name: Preflight
+        run: |
+          set -eu
+          echo "== Tools =="
+          git --version
+          aws --version
+          echo "docker $(docker version --format '{{.Server.Version}}')"
+          jq --version
+          echo "== AWS identity (role name only) =="
+          ROLE=$(aws sts get-caller-identity --query Arn --output text | cut -d/ -f2)
+          echo "Role: $ROLE"
+          [ "$ROLE" = "${PREFIX}-github-actions-role" ]
+          echo "== Deployment targets =="
+          for APP in frontend backend; do
+            SVC="${PREFIX}-${APP}-service"
+            STATUS=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SVC" \
+              --query 'services[0].status' --output text)
+            echo "$SVC: $STATUS"
+            [ "$STATUS" = "ACTIVE" ]
+          done
+
+      - name: Build
+        run: |
+          set -eu
+          for APP in backend frontend; do
+            echo "== Building ${PREFIX}-${APP}:${GIT_SHA} =="
+            VERSION_ARGS=()
+            if [ "$APP" = "backend" ]; then
+              VERSION_ARGS=(--build-arg "APP_VERSION=${GIT_SHA}")
+            fi
+            docker build --pull --platform linux/amd64 --provenance=false --sbom=false \
+              --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+              --build-arg "APK_REFRESH=$(date -u +%Y-%m-%d)" \
+              "${VERSION_ARGS[@]}" \
+              -t "${PREFIX}-${APP}:${GIT_SHA}" "./${APP}"
+          done
+          echo "== Built images =="
+          for APP in backend frontend; do
+            IMAGE="${PREFIX}-${APP}:${GIT_SHA}"
+            PLATFORM=$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}}')
+            SIZE_MB=$(( $(docker image inspect "$IMAGE" --format '{{.Size}}') / 1000000 ))
+            echo "$IMAGE  $PLATFORM  ${SIZE_MB} MB"
+            [ "$PLATFORM" = "linux/amd64" ]
+          done
+
+      - name: Push and scan gate (fail on CRITICAL or HIGH)
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          set -eu
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
+          echo "Logged in to ECR"
+
+          echo "== Push =="
+          for APP in backend frontend; do
+            REPO="${PREFIX}-${APP}"
+            if aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$GIT_SHA" >/dev/null 2>&1; then
+              echo "$REPO:$GIT_SHA is already in ECR (tags are immutable): push skipped"
+            else
+              docker tag "$REPO:$GIT_SHA" "$REGISTRY/$REPO:$GIT_SHA"
+              docker push --quiet "$REGISTRY/$REPO:$GIT_SHA" >/dev/null
+              echo "$REPO:$GIT_SHA pushed"
+            fi
+          done
+
+          echo "== Scan gate =="
+          BLOCKED=0
+          for APP in backend frontend; do
+            REPO="${PREFIX}-${APP}"
+            STATUS=NONE
+            for _ in $(seq 1 30); do
+              STATUS=$(aws ecr describe-image-scan-findings --repository-name "$REPO" --image-id imageTag="$GIT_SHA" \
+                --query 'imageScanStatus.status' --output text 2>/dev/null || echo NONE)
+              [ "$STATUS" = "COMPLETE" ] && break
+              if [ "$STATUS" = "FAILED" ] || [ "$STATUS" = "UNSUPPORTED_IMAGE" ]; then
+                echo "Scan $STATUS for $REPO:$GIT_SHA"
+                exit 1
+              fi
+              sleep 10
+            done
+            if [ "$STATUS" != "COMPLETE" ]; then
+              echo "Scan for $REPO:$GIT_SHA not complete after 5 minutes (status: $STATUS)"
+              exit 1
+            fi
+            COUNTS=$(aws ecr describe-image-scan-findings --repository-name "$REPO" --image-id imageTag="$GIT_SHA" \
+              --query 'imageScanFindings.findingSeverityCounts' --output json)
+            COUNTS=${COUNTS:-null}
+            CRITICAL=$(echo "$COUNTS" | jq '.CRITICAL // 0')
+            HIGH=$(echo "$COUNTS" | jq '.HIGH // 0')
+            echo "$REPO:$GIT_SHA findings: $(echo "$COUNTS" | jq -c '. // {}')"
+            if [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
+              echo "BLOCKED: $REPO:$GIT_SHA has $CRITICAL critical and $HIGH high findings"
+              BLOCKED=1
+            fi
+          done
+          [ "$BLOCKED" -eq 0 ] || { echo "Fix or triage the findings before this commit can be deployed."; exit 1; }
+          echo "Scan gate passed: no critical or high findings"
+
+      - name: Register task definitions
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          set -eu
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          WORK=$(mktemp -d)
+          mkdir -p .pipeline
+          for APP in backend frontend; do
+            FAMILY="${PREFIX}-${APP}"
+            IMAGE="${REGISTRY}/${FAMILY}:${GIT_SHA}"
+            aws ecs describe-task-definition --task-definition "$FAMILY" --output json > "$WORK/current.json"
+            CURRENT_REV=$(jq -r '.taskDefinition.revision' "$WORK/current.json")
+            CURRENT_IMAGE=$(jq -r --arg APP "$APP" \
+              '.taskDefinition.containerDefinitions[] | select(.name == $APP) | .image' "$WORK/current.json")
+            if [ "$CURRENT_IMAGE" = "$IMAGE" ]; then
+              echo "$FAMILY:$CURRENT_REV already uses image tag $GIT_SHA: registration skipped"
+              echo "$FAMILY:$CURRENT_REV" > ".pipeline/${APP}.taskdef"
+              continue
+            fi
+            # Copy the latest revision, swap only the image, drop read-only fields
+            jq --arg APP "$APP" --arg IMAGE "$IMAGE" '
+              .taskDefinition
+              | .containerDefinitions |= map(if .name == $APP then .image = $IMAGE else . end)
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                    .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+            ' "$WORK/current.json" > "$WORK/new.json"
+            NEW_IMAGE=$(jq -r --arg APP "$APP" '.containerDefinitions[] | select(.name == $APP) | .image' "$WORK/new.json")
+            [ "$NEW_IMAGE" = "$IMAGE" ] || { echo "Image swap failed for $FAMILY"; exit 1; }
+            NEW_REV=$(aws ecs register-task-definition --cli-input-json "file://$WORK/new.json" \
+              --query 'taskDefinition.revision' --output text)
+            echo "Registered $FAMILY:$NEW_REV (was $FAMILY:$CURRENT_REV), image tag $GIT_SHA"
+            echo "$FAMILY:$NEW_REV" > ".pipeline/${APP}.taskdef"
+          done
+
+      - name: Deploy
+        run: |
+          set -eu
+          running_revision() {
+            aws ecs describe-services --cluster "$CLUSTER" --services "$1" \
+              --query 'services[0].taskDefinition' --output text | awk -F/ '{print $2}'
+          }
+          recent_events() {
+            aws ecs describe-services --cluster "$CLUSTER" --services "$1" \
+              --query 'services[0].events[:6].[createdAt,message]' --output text
+          }
+
+          echo "== Update services =="
+          for APP in backend frontend; do
+            SVC="${PREFIX}-${APP}-service"
+            TARGET=$(cat ".pipeline/${APP}.taskdef")
+            CURRENT=$(running_revision "$SVC")
+            if [ "$CURRENT" = "$TARGET" ]; then
+              echo "$SVC already runs $TARGET: update skipped"
+            else
+              aws ecs update-service --cluster "$CLUSTER" --service "$SVC" --task-definition "$TARGET" >/dev/null
+              echo "$SVC: deploying $TARGET (was $CURRENT)"
+            fi
+          done
+
+          echo "== Waiting for both services to become stable (up to 20 minutes) =="
+          STABLE=0
+          for ATTEMPT in 1 2; do
+            if aws ecs wait services-stable --cluster "$CLUSTER" \
+                 --services "${PREFIX}-backend-service" "${PREFIX}-frontend-service"; then
+              STABLE=1
+              break
+            fi
+            echo "Not stable after 10 minutes (attempt $ATTEMPT of 2)"
+          done
+          if [ "$STABLE" -ne 1 ]; then
+            for APP in backend frontend; do
+              echo "Latest events for ${PREFIX}-${APP}-service:"
+              recent_events "${PREFIX}-${APP}-service"
+            done
+            exit 1
+          fi
+
+          echo "== Verify the new revisions are running =="
+          for APP in backend frontend; do
+            SVC="${PREFIX}-${APP}-service"
+            TARGET=$(cat ".pipeline/${APP}.taskdef")
+            for _ in $(seq 1 18); do
+              NOW=$(running_revision "$SVC")
+              # shellcheck disable=SC2016 # backticks are JMESPath literals, not shell
+              ROLLOUT=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SVC" \
+                --query 'services[0].deployments[?status==`PRIMARY`] | [0].rolloutState' --output text)
+              if [ "$NOW" != "$TARGET" ] || [ "$ROLLOUT" != "IN_PROGRESS" ]; then
+                break
+              fi
+              sleep 10
+            done
+            echo "$SVC: running $NOW, rollout $ROLLOUT"
+            if [ "$NOW" != "$TARGET" ] || [ "$ROLLOUT" != "COMPLETED" ]; then
+              echo "Deployment of $TARGET did not complete (the circuit breaker may have rolled back)"
+              recent_events "$SVC"
+              exit 1
+            fi
+          done
+
+      - name: Smoke test through the load balancer
+        run: |
+          set -eu
+          ALB_DNS=$(aws elbv2 describe-load-balancers --names "${PREFIX}-alb" \
+            --query 'LoadBalancers[0].DNSName' --output text)
+          APP_URL="http://${ALB_DNS}"
+          BODY=""
+          for _ in $(seq 1 6); do
+            if BODY=$(curl -fsS --max-time 5 "$APP_URL/api/guid") \
+               && [ "$(echo "$BODY" | jq -r '.message' 2>/dev/null)" = "SUCCESS" ]; then
+              break
+            fi
+            BODY=""
+            sleep 5
+          done
+          [ -n "$BODY" ] || { echo "Smoke test FAILED: GET /api/guid did not return SUCCESS"; exit 1; }
+          echo "GET /api/guid -> $BODY"
+          LIVE_VERSION=$(echo "$BODY" | jq -r '.version // "none"')
+          echo "Live backend version: $LIVE_VERSION (expected $GIT_SHA)"
+          [ "$LIVE_VERSION" = "$GIT_SHA" ] || { echo "Smoke test FAILED: wrong version"; exit 1; }
+          CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$APP_URL/" || true)
+          echo "GET / -> HTTP $CODE"
+          [ "$CODE" = "200" ] || { echo "Smoke test FAILED: the frontend returned HTTP $CODE"; exit 1; }
+          echo "Deployed $GIT_SHA with GitHub Actions: backend and frontend healthy, app answers SUCCESS"
