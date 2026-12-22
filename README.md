@@ -1237,9 +1237,3 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 The first run against real AWS, checked from both sides: a push to `gitops` must deploy, and any other branch must be refused.
 
 ![Phase 9 – preflight before the real test: clean repo at ba0a50f, nothing running in AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4a-preflight.png)
-
-### The real test
-
-The first run against real AWS, checked from both sides: a push to `gitops` must deploy, and any other branch must be refused.
-
-![Phase 9 – preflight before the real test: clean repo at ba0a50f, nothing running in AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4a-preflight.png)
