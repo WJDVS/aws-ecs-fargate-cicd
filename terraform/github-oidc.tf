@@ -16,6 +16,14 @@
 locals {
   github_repository    = "WJDVS/aws-ecs-fargate-cicd"
   github_deploy_branch = "gitops"
+
+  # GitHub's immutable subject format (repositories created after
+  # 2026-07-15): owner and repository each carry their numeric ID, so a
+  # renamed or re-created repository can never match. The IDs are public
+  # (GitHub API: .owner.id and .id); confirmed from the token's claims.
+  github_owner_id      = "201044941"
+  github_repository_id = "1476173717"
+  github_subject       = "repo:WJDVS@${local.github_owner_id}/aws-ecs-fargate-cicd@${local.github_repository_id}:ref:refs/heads/${local.github_deploy_branch}"
 }
 
 # Trust anchor: "accept identity tokens issued by GitHub Actions".
@@ -55,7 +63,7 @@ data "aws_iam_policy_document" "github_actions_assume_role" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${local.github_repository}:ref:refs/heads/${local.github_deploy_branch}"]
+      values   = [local.github_subject]
     }
   }
 }
