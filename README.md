@@ -1245,3 +1245,24 @@ The first run against real AWS, checked from both sides: a push to `gitops` must
 **Read back from AWS, not taken from Terraform's word.** The OIDC provider exists for `token.actions.githubusercontent.com` with the audience `sts.amazonaws.com`. The role's trust policy allows only `sts:AssumeRoleWithWebIdentity`, and only when the token's `sub` is exactly `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops`; sessions last at most one hour. The permissions policy has the same six statements as the Jenkins role.
 
 ![Phase 9 – the OIDC provider and the deploy role's trust conditions, read back from AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4c-oidc-trust.png)
+
+**First deployment by GitHub Actions: failed first, then fixed.** The new `gitops` branch got an empty commit of its own, so the version GitHub Actions deploys is a commit that exists only on `gitops` and is easy to tell apart from anything Jenkins deploys from `main`.
+
+The first run stopped at the credentials step: STS answered *"The web identity token provided could not be validated"*. That error means AWS rejected the token itself, before evaluating the trust policy. CloudTrail showed no record of the attempts, so a temporary step printed the token's claims (never the token itself). The claims revealed two separate causes:
+
+| Evidence in the claims | Cause | Fix |
+|---|---|---|
+| `sub` was `repo:WJDVS@201044941/aws-ecs-fargate-cicd@1476173717:ref:refs/heads/gitops` | GitHub's immutable subject format for repositories created after 15 July 2026 adds the numeric owner and repository IDs; the trust policy expected the old name-only format | Trust policy `sub` changed to the exact new subject (still `StringEquals`, still only `gitops`), which is also stronger: a re-created repository with the same name gets a new ID and can't match |
+| The repository name appeared as `aws-ecs-***` | GitHub masks any log text equal to a secret, so the `AWS_ACCOUNT_ID` secret held the text `fargate-cicd` (also 12 characters), not the account ID | Secret re-saved straight from the AWS CLI to the clipboard; the debug step was then reverted |
+
+![Phase 9 – the first run: the token could not be validated](docs/screenshots/phase-09-github-actions/phase-09-step-4d-oidc-failure.png)
+
+![Phase 9 – the token's claims: new subject format, and part of the repository name masked by the wrong secret](docs/screenshots/phase-09-github-actions/phase-09-step-4d-token-claims.png)
+
+![Phase 9 – the trust policy updated to the immutable subject and read back from AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4d-trust-fix.png)
+
+With both fixes in place, the next push to `gitops` deployed end to end. OIDC gave the run temporary AWS credentials (no stored key), and the workflow built and scanned both images, registered new task definition revisions and deployed them. Its smoke test confirmed that the live version is the `gitops` commit. In the public log, the account ID appears only as `***`.
+
+![Phase 9 – the first successful GitHub Actions run: every step green](docs/screenshots/phase-09-github-actions/phase-09-step-4d-first-run.png)
+
+![Phase 9 – the smoke test step: SUCCESS with the gitops commit as the live version](docs/screenshots/phase-09-github-actions/phase-09-step-4d-smoke-test.png)
