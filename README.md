@@ -1242,3 +1242,6 @@ The first run against real AWS, checked from both sides: a push to `gitops` must
 
 ![Phase 9 – bootstrap: 36 resources including the GitHub OIDC provider and deploy role, smoke test SUCCESS](docs/screenshots/phase-09-github-actions/phase-09-step-4b-bootstrap.png)
 
+**Read back from AWS, not taken from Terraform's word.** The OIDC provider exists for `token.actions.githubusercontent.com` with the audience `sts.amazonaws.com`. The role's trust policy allows only `sts:AssumeRoleWithWebIdentity`, and only when the token's `sub` is exactly `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops`; sessions last at most one hour. The permissions policy has the same six statements as the Jenkins role.
+
+![Phase 9 – the OIDC provider and the deploy role's trust conditions, read back from AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4c-oidc-trust.png)
