@@ -56,6 +56,20 @@ jobs:
           echo "Image tag for this run: $GIT_SHA"
           git log -1 --pretty='Commit:  %H%nAuthor:  %an%nDate:    %cI%nMessage: %s'
 
+      # TEMPORARY (gitops branch only): print the OIDC token's claims to diagnose
+      # "could not be validated". Prints claims only, never the token itself.
+      - name: Debug - OIDC token claims (temporary)
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          set -eu
+          echo "AWS_ACCOUNT_ID secret length: ${#AWS_ACCOUNT_ID} (expected 12)"
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r '.value')
+          PAYLOAD=$(echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+')
+          while [ $(( ${#PAYLOAD} % 4 )) -ne 0 ]; do PAYLOAD="${PAYLOAD}="; done
+          echo "$PAYLOAD" | base64 -d | jq '{iss, aud, sub, ref, repository, repository_id, repository_owner_id}'
+
       - name: AWS credentials through OIDC (no stored keys)
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
