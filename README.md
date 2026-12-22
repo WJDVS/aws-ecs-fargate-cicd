@@ -1274,3 +1274,9 @@ With both fixes in place, the next push to `gitops` deployed end to end. OIDC ga
 **Negative test: another branch is refused.** A throwaway branch, `oidc-negative-test`, changed only the workflow's trigger to itself and was pushed. GitHub ran the same workflow, but this time the token's `sub` named `refs/heads/oidc-negative-test`. AWS refused it at the credentials step with `Not authorized to perform sts:AssumeRoleWithWebIdentity`, and no step after it ran. The exact-match trust policy lets in `gitops` and nothing else. The branch was deleted without being merged.
 
 ![Phase 9 – negative test: the role refuses a token from another branch](docs/screenshots/phase-09-github-actions/phase-09-step-4f-negative-test.png)
+
+**Hand-back to Jenkins.** Jenkins was started, and a build of `main` (`c3571ed`) was run with **Build with Parameters → FORCE_DEPLOY**. A normal build could have skipped the deploy: since the `gitops` commit, `main` had changed only documentation and Terraform, not the app or the pipeline, and the Change check deploys only for those. Forcing the build made the hand-back deliberate. Jenkins built, scanned, registered and deployed `c3571ed`, and AWS now shows the new revisions registered by `ecs-fargate-cicd-jenkins-role`. Either pipeline can take over cleanly, and only one deploys at a time.
+
+![Phase 9 – Jenkins hand-back: FORCE_DEPLOY build of main, SUCCESS](docs/screenshots/phase-09-github-actions/phase-09-step-4g-jenkins-force-deploy.png)
+
+![Phase 9 – AWS side after the hand-back: main's commit live, registered by the Jenkins role](docs/screenshots/phase-09-github-actions/phase-09-step-4g-handback-aws.png)
