@@ -1231,3 +1231,15 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 ![Phase 9 – the release tags resolved to commit SHAs with git ls-remote](docs/screenshots/phase-09-github-actions/phase-09-step-3-verified-shas.png)
 
 ![Phase 9 – Actions settings: SHA pinning required, read-only default token](docs/screenshots/phase-09-github-actions/phase-09-step-3-actions-hardening.png)
+
+### The real test
+
+The first run against real AWS, checked from both sides: a push to `gitops` must deploy, and any other branch must be refused.
+
+![Phase 9 – preflight before the real test: clean repo at ba0a50f, nothing running in AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4a-preflight.png)
+
+### The real test
+
+The first run against real AWS, checked from both sides: a push to `gitops` must deploy, and any other branch must be refused.
+
+![Phase 9 – preflight before the real test: clean repo at ba0a50f, nothing running in AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4a-preflight.png)
