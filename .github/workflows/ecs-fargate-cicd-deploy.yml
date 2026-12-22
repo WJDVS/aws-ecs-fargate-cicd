@@ -40,8 +40,10 @@ jobs:
     timeout-minutes: 30
 
     steps:
+      # Actions are pinned to a full commit SHA (a tag like v7 can be moved to
+      # different code later; a commit SHA cannot). The comment names the release.
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # the workflow never pushes to Git
 
@@ -55,7 +57,7 @@ jobs:
           git log -1 --pretty='Commit:  %H%nAuthor:  %an%nDate:    %cI%nMessage: %s'
 
       - name: AWS credentials through OIDC (no stored keys)
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/ecs-fargate-cicd-github-actions-role
           role-session-name: ecs-fargate-cicd-${{ github.run_id }}

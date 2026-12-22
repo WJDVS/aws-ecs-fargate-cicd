@@ -1218,3 +1218,16 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 - **Linted before it ever ran:** [actionlint](https://github.com/rhysd/actionlint), which also runs shellcheck on every script, reports no issues.
 
 ![Phase 9 – the workflow passes actionlint](docs/screenshots/phase-09-github-actions/phase-09-step-2-actionlint.png)
+
+### Hardening
+
+| Protection | How | Why |
+|---|---|---|
+| Actions pinned to commit SHAs | `actions/checkout@3d3c42e… # v7.0.1`, `aws-actions/configure-aws-credentials@7896835… # v6.3.3`, both checked with `git ls-remote` | A tag can be moved to different code; a commit SHA can't. On the day of the check, `configure-aws-credentials`' `v6` tag pointed to a different commit than its `v6.3.3` release |
+| Pinning enforced by GitHub | Settings → Actions → General: "Require actions to be pinned to a full-length commit SHA" | A later edit that uses a tag (for example a copied `@v4` example) is refused instead of running unreviewed code |
+| Read-only default token | "Read repository contents and packages permissions"; the workflow asks only for `id-token: write` and `contents: read` | A compromised step can't push code or change the repository |
+| Account ID as a secret | Repository secret `AWS_ACCOUNT_ID`, copied from the AWS CLI straight to the clipboard (`clip.exe`) so it was never shown on screen | GitHub masks it as `***` in the public run logs |
+
+![Phase 9 – the release tags resolved to commit SHAs with git ls-remote](docs/screenshots/phase-09-github-actions/phase-09-step-3-verified-shas.png)
+
+![Phase 9 – Actions settings: SHA pinning required, read-only default token](docs/screenshots/phase-09-github-actions/phase-09-step-3-actions-hardening.png)
