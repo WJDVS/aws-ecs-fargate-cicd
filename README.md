@@ -1280,3 +1280,7 @@ With both fixes in place, the next push to `gitops` deployed end to end. OIDC ga
 ![Phase 9 – Jenkins hand-back: FORCE_DEPLOY build of main, SUCCESS](docs/screenshots/phase-09-github-actions/phase-09-step-4g-jenkins-force-deploy.png)
 
 ![Phase 9 – AWS side after the hand-back: main's commit live, registered by the Jenkins role](docs/screenshots/phase-09-github-actions/phase-09-step-4g-handback-aws.png)
+
+**GitHub token removed.** Jenkins had cloned the repository with a read-only, single-repository token (`github-pat`). A public repository needs no credential to clone, so an unused token is only risk. It was removed in three places: the job's repository credential set to *none*, the `github-pat` credential deleted from Jenkins, and the fine-grained token deleted on GitHub. Proof: the next build checked out the repository without any credential, and its Change check skipped the deploy because only documentation had changed.
+
+![Phase 9 – Jenkins checks out the public repository with no credential](docs/screenshots/phase-09-github-actions/phase-09-step-4h-no-token.png)
