@@ -54,7 +54,7 @@ Each phase builds on the one before it. Every phase section lists what was built
 aws-ecs-fargate-cicd/
 ├── backend/              # Node.js + Express API (port 8080) + Dockerfile
 ├── frontend/             # React + Vite app, multi-stage Dockerfile, nginx config
-├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM, ALB, CloudWatch Logs, ECS, Auto Scaling
+├── terraform/            # Terraform: S3 state backend, VPC, security groups, ECR, IAM, ALB, CloudWatch Logs, ECS, Auto Scaling, GitHub OIDC (Phase 9)
 ├── jenkins/              # Jenkins server: IAM trust/permissions policies (Phase 4), Jenkinsfile (Phase 5)
 ├── loadtest/             # siege load-test script, run-siege.sh (Phase 7)
 ├── scripts/              # bootstrap.sh: rebuilds the stack at the start of a session (Phase 8)
@@ -1171,3 +1171,20 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 | Tooling | Terraform v1.17.2, AWS provider v6.74.0 (unchanged) | No upgrades in the middle of a phase |
 
 ![Phase 9 – preflight: no GitHub OIDC provider yet, role name free](docs/screenshots/phase-09-github-actions/phase-09-step-0-oidc-preflight.png)
+
+### OIDC provider and deploy role (Terraform)
+
+[`terraform/github-oidc.tf`](terraform/github-oidc.tf) adds three resources to the stack, so they are built and destroyed with everything else:
+
+| Resource | What it does |
+|---|---|
+| `aws_iam_openid_connect_provider.github` | Tells AWS to accept identity tokens signed by GitHub Actions (`token.actions.githubusercontent.com`, audience `sts.amazonaws.com`) |
+| `aws_iam_role.github_actions` | `ecs-fargate-cicd-github-actions-role`: its trust policy accepts a token only when both claims match exactly |
+| `aws_iam_role_policy.github_actions_deploy` | What the role may do once assumed: the same least-privilege set as the Jenkins role |
+
+- **Trust policy:** `sts:AssumeRoleWithWebIdentity` with two `StringEquals` conditions: `aud` = `sts.amazonaws.com` (the token was requested for AWS) and `sub` = `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops` (this repository, this branch). Many examples use `StringLike` with `repo:owner/repo:*`, which would let any branch, tag or pull request assume the role.
+- **Permissions:** push to the two ECR repositories and read their scan results, register task definitions, update and describe the two services, pass only the task execution role to ECS, and read load balancers for the smoke test. Every resource is referenced from the stack (`aws_ecr_repository.app`, `aws_ecs_service.app`, `aws_iam_role.task_execution`), so the file never contains the account ID.
+- **Temporary credentials only:** the role's maximum session is one hour, and nothing is stored in GitHub.
+- **Checked before anything exists:** `terraform validate` passed, and `terraform plan` showed the three new resources on top of the usual 37 (`Plan: 40 to add`).
+
+![Phase 9 – the OIDC provider, role and policy in the Terraform plan](docs/screenshots/phase-09-github-actions/phase-09-step-1-oidc-plan.png)
