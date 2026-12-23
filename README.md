@@ -1294,3 +1294,7 @@ With both fixes in place, the next push to `gitops` deployed end to end. OIDC ga
 **Bootstrap hint corrected.** Before asking for `yes`, `scripts/bootstrap.sh` prints the plan line a fresh stack should show. That hint still said 33, a number from before the three OIDC resources were added; it now says **36**. A safety check only helps if the expected value it shows is right.
 
 ![Phase 9 – the bootstrap plan hint corrected from 33 to 36](docs/screenshots/phase-09-github-actions/phase-09-step-5a-hint-fix.png)
+
+**Architecture diagram updated.** The [diagram](docs/architecture/architecture-diagram.png) now shows GitHub Actions as a built pipeline instead of a planned bonus. It runs on pushes to `gitops` only, signs in through OIDC with one-hour credentials and no stored keys, and its arrows are solid like Jenkins'. The key adds the design rule: two pipelines, one deployer at a time, and neither stores AWS keys.
+
+![Phase 9 – the updated diagram: GitHub Actions built, OIDC, gitops only](docs/screenshots/phase-09-github-actions/phase-09-step-5b-diagram.png)

@@ -3,13 +3,13 @@
      Edit this file, then regenerate the PNG from the repository root:
        rsvg-convert -w 2040 docs/architecture/architecture-diagram.svg -o docs/architecture/architecture-diagram.png
      Nothing account-specific (account ID, IPs, DNS names) belongs here. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="2040" height="1860" viewBox="0 0 2040 1860" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="2040" height="1880" viewBox="0 0 2040 1880" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif">
   <defs>
     <marker id="ah_1F1F1F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1F1F1F"/></marker>
     <marker id="ah_3B82D6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3B82D6"/></marker>
     <marker id="ah_E07A5F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#E07A5F"/></marker>
   </defs>
-  <rect width="2040" height="1860" fill="#FFFFFF"/>
+  <rect width="2040" height="1880" fill="#FFFFFF"/>
   <text x="66" y="150" font-size="52" text-anchor="start" fill="#1F1F1F" font-weight="600">aws-ecs-fargate-cicd — Architecture</text>
   <text x="66" y="205" font-size="30" text-anchor="start" fill="#1F1F1F" font-weight="500">Git push deploys automatically to auto-scaling Fargate containers</text>
   <rect x="416" y="275" width="1545" height="1350" rx="12" fill="#FAFAFA" fill-opacity="0.6" stroke="#DDDDDD" stroke-width="1.5"/>
@@ -106,12 +106,14 @@
   <text x="640.0" y="1169.75" font-size="15" text-anchor="middle" fill="#1F1F1F">1 Preflight → 2 Checkout → 3 Change check</text>
   <text x="640.0" y="1190.75" font-size="15" text-anchor="middle" fill="#1F1F1F">4 Build → 5 Push + scan gate → 6 Register</text>
   <text x="640.0" y="1211.75" font-size="15" text-anchor="middle" fill="#1F1F1F">7 Deploy  (docs-only change: Verify live)</text>
-  <rect x="66" y="1290" width="311" height="152" rx="8" fill="#F5D215" stroke="#1F1F1F" stroke-width="2.5"/>
-  <text x="221.5" y="1332.25" font-size="15" text-anchor="middle" fill="#1F1F1F"><tspan font-weight="700">GitHub Actions (Phase 9 bonus)</tspan></text>
-  <text x="221.5" y="1351.75" font-size="15" text-anchor="middle" fill="#1F1F1F">branch: gitops</text>
-  <text x="221.5" y="1371.25" font-size="15" text-anchor="middle" fill="#1F1F1F">OIDC role: ecs-fargate-cicd-github-</text>
-  <text x="221.5" y="1390.75" font-size="15" text-anchor="middle" fill="#1F1F1F">actions-role</text>
-  <text x="221.5" y="1410.25" font-size="15" text-anchor="middle" fill="#1F1F1F">build → push ECR → deploy ECS</text>
+  <rect x="66" y="1290" width="311" height="172" rx="8" fill="#F5D215" stroke="#E3BF00" stroke-width="1.5"/>
+  <text x="221.5" y="1322.75" font-size="15" text-anchor="middle" fill="#1F1F1F"><tspan font-weight="700">GitHub Actions (Phase 9)</tspan></text>
+  <text x="221.5" y="1342.25" font-size="15" text-anchor="middle" fill="#1F1F1F">Runs on a push to gitops only</text>
+  <text x="221.5" y="1361.75" font-size="15" text-anchor="middle" fill="#1F1F1F">OIDC: 1-hour credentials, no stored keys</text>
+  <text x="221.5" y="1381.25" font-size="15" text-anchor="middle" fill="#1F1F1F">Role: ecs-fargate-cicd-github-</text>
+  <text x="221.5" y="1400.75" font-size="15" text-anchor="middle" fill="#1F1F1F">actions-role</text>
+  <text x="221.5" y="1420.25" font-size="15" text-anchor="middle" fill="#1F1F1F">Build → push + scan gate → register</text>
+  <text x="221.5" y="1439.75" font-size="15" text-anchor="middle" fill="#1F1F1F">→ deploy → smoke test</text>
   <rect x="466" y="1420" width="348" height="152" rx="8" fill="#F5D215" stroke="#E3BF00" stroke-width="1.5"/>
   <text x="640.0" y="1462.25" font-size="15" text-anchor="middle" fill="#1F1F1F"><tspan font-weight="700">Amazon ECR</tspan></text>
   <text x="640.0" y="1481.75" font-size="15" text-anchor="middle" fill="#1F1F1F">ecs-fargate-cicd-frontend</text>
@@ -125,7 +127,7 @@
   <text x="1012.5" y="1511.25" font-size="15" text-anchor="middle" fill="#1F1F1F">ecs-fargate-cicd-jenkins-role: push ECR,</text>
   <text x="1012.5" y="1530.75" font-size="15" text-anchor="middle" fill="#1F1F1F">update ECS (manual, Phase 4)</text>
   <text x="1012.5" y="1550.25" font-size="15" text-anchor="middle" fill="#1F1F1F">ecs-fargate-cicd-github-actions-role</text>
-  <text x="1012.5" y="1569.75" font-size="15" text-anchor="middle" fill="#1F1F1F">(bonus, OIDC, Terraform)</text>
+  <text x="1012.5" y="1569.75" font-size="15" text-anchor="middle" fill="#1F1F1F">(OIDC, gitops branch only, Terraform)</text>
   <rect x="1220" y="1420" width="303" height="152" rx="8" fill="#D9D9D9" stroke="#C4C4C4" stroke-width="1.5"/>
   <text x="1371.5" y="1472.0" font-size="15" text-anchor="middle" fill="#1F1F1F"><tspan font-weight="700">CloudWatch</tspan></text>
   <text x="1371.5" y="1491.5" font-size="15" text-anchor="middle" fill="#1F1F1F">Logs: /ecs/ecs-fargate-cicd-frontend</text>
@@ -168,15 +170,15 @@
   <path d="M820,1495 H838 V1290 H907" fill="none" stroke="#3B82D6" stroke-width="2" stroke-linejoin="round" marker-end="url(#ah_3B82D6)"/>
   <rect x="785" y="1377" width="106" height="23" fill="#FFFFFF"/>
   <text x="838" y="1392" font-size="15" text-anchor="middle" fill="#3B82D6">pull images</text>
-  <path d="M190,1127 V1282" fill="none" stroke="#E07A5F" stroke-width="2" stroke-dasharray="8 6" stroke-linejoin="round" marker-end="url(#ah_E07A5F)"/>
+  <path d="M190,1127 V1282" fill="none" stroke="#E07A5F" stroke-width="2" stroke-linejoin="round" marker-end="url(#ah_E07A5F)"/>
   <rect x="128" y="1195" width="123" height="23" fill="#FFFFFF"/>
   <text x="190" y="1210" font-size="15" text-anchor="middle" fill="#E07A5F">gitops branch</text>
-  <path d="M221,1447 V1495 H458" fill="none" stroke="#E07A5F" stroke-width="2" stroke-dasharray="8 6" stroke-linejoin="round" marker-end="url(#ah_E07A5F)"/>
+  <path d="M221,1467 V1495 H458" fill="none" stroke="#E07A5F" stroke-width="2" stroke-linejoin="round" marker-end="url(#ah_E07A5F)"/>
   <rect x="287" y="1485" width="106" height="23" fill="#FFFFFF"/>
   <text x="340" y="1500" font-size="15" text-anchor="middle" fill="#E07A5F">push images</text>
-  <path d="M382,1366 H835 V1268 H907" fill="none" stroke="#E07A5F" stroke-width="2" stroke-dasharray="8 6" stroke-linejoin="round" marker-end="url(#ah_E07A5F)"/>
-  <rect x="452" y="1356" width="216" height="23" fill="#FFFFFF"/>
-  <text x="560" y="1371" font-size="15" text-anchor="middle" fill="#E07A5F">bonus: register + deploy</text>
+  <path d="M382,1366 H835 V1268 H907" fill="none" stroke="#E07A5F" stroke-width="2" stroke-linejoin="round" marker-end="url(#ah_E07A5F)"/>
+  <rect x="447" y="1356" width="226" height="23" fill="#FFFFFF"/>
+  <text x="560" y="1371" font-size="15" text-anchor="middle" fill="#E07A5F">register + deploy (OIDC)</text>
   <path d="M1280,1305 V1412" fill="none" stroke="#1F1F1F" stroke-width="2" stroke-dasharray="8 6" stroke-linejoin="round" marker-end="url(#ah_1F1F1F)"/>
   <rect x="1256" y="1350" width="48" height="23" fill="#FFFFFF"/>
   <text x="1280" y="1365" font-size="15" text-anchor="middle" fill="#1F1F1F">logs</text>
@@ -187,8 +189,9 @@
   <text x="66" y="1660" font-size="16" text-anchor="start" fill="#1F1F1F"><tspan font-weight="700">Key</tspan></text>
   <text x="66" y="1684" font-size="15" text-anchor="start" fill="#1F1F1F">• Blue: user traffic and the app</text>
   <text x="66" y="1706" font-size="15" text-anchor="start" fill="#1F1F1F">• Yellow + terracotta arrows: CI/CD pipeline</text>
-  <text x="66" y="1728" font-size="15" text-anchor="start" fill="#1F1F1F">• Dashed: Terraform, scaling, tests or bonus</text>
+  <text x="66" y="1728" font-size="15" text-anchor="start" fill="#1F1F1F">• Dashed: Terraform, scaling or tests</text>
   <text x="66" y="1750" font-size="15" text-anchor="start" fill="#1F1F1F">• Outlined task: runs only when scaled out</text>
-  <text x="66" y="1795" font-size="16" text-anchor="start" fill="#1F1F1F"><tspan font-weight="700">Tags on every resource</tspan></text>
-  <text x="66" y="1819" font-size="15" text-anchor="start" fill="#1F1F1F">Project=ecs-fargate-cicd · Environment=dev · Owner=WJDVS · ManagedBy=terraform or manual</text>
+  <text x="66" y="1772" font-size="15" text-anchor="start" fill="#1F1F1F">• Two pipelines, one deployer at a time: Jenkins on main (default) or GitHub Actions on gitops; neither stores AWS keys</text>
+  <text x="66" y="1817" font-size="16" text-anchor="start" fill="#1F1F1F"><tspan font-weight="700">Tags on every resource</tspan></text>
+  <text x="66" y="1841" font-size="15" text-anchor="start" fill="#1F1F1F">Project=ecs-fargate-cicd · Environment=dev · Owner=WJDVS · ManagedBy=terraform or manual</text>
 </svg>
