@@ -47,7 +47,7 @@ Each phase builds on the one before it. Every phase section lists what was built
 | 6 | Deploy & Validate | ✅ Complete |
 | 7 | Load Test & Scaling Validation | ✅ Complete |
 | 8 | Documentation & Submission | ✅ Complete |
-| 9 | Bonus: GitOps with GitHub Actions | 🔄 In progress |
+| 9 | Bonus: GitOps with GitHub Actions | ✅ Complete |
 
 ## Repository structure
 
@@ -1316,3 +1316,15 @@ With both fixes in place, the next push to `gitops` deployed end to end. OIDC ga
 Jenkins stays the default deployer: it has the Change check and is the pipeline the project was built around. GitHub Actions shows the same delivery with no server to maintain and no AWS keys anywhere, which is how I would start a new project today.
 
 ![Phase 9 – the Jenkins vs GitHub Actions comparison in the README](docs/screenshots/phase-09-github-actions/phase-09-step-5c-comparison.png)
+
+### Problems I solved
+
+| Problem | Cause | Fix |
+|---|---|---|
+| The first GitHub Actions run failed with *"The web identity token provided could not be validated"*, and CloudTrail showed no record of the attempts | GitHub issues tokens for repositories created after 15 July 2026 in an immutable subject format (`repo:OWNER@ID/REPO@ID:ref:…`); the trust policy expected the old name-only format | A temporary step printed the token's claims (never the token); the trust policy now matches the exact new subject, still with `StringEquals` and still for `gitops` only |
+| The `AWS_ACCOUNT_ID` secret was wrong even though its length was right | The clipboard held the text `fargate-cicd`, also 12 characters, when the secret was pasted | GitHub's masking gave it away (`aws-ecs-***` in the log); the secret was re-saved straight from the AWS CLI to the clipboard |
+| Three README commits had a duplicated block or stray lines | The Markdown was pasted into VS Code by hand as well as applied by the patch | Patches only: apply and stage in one line, then check the md5 of the staged copy (`git show :README.md`) before committing |
+| A first `gitops` run could have gone green without deploying anything | A branch pointing at the commit that is already live gives an idempotent run (push, registration and update all skipped) | An empty commit gave `gitops` its own SHA, so the live version proves which pipeline deployed |
+| Handing back to Jenkins with a normal build would have skipped the deploy | Since the `gitops` commit, `main` had changed only documentation and Terraform, so the Change check correctly saw nothing to deploy | A `FORCE_DEPLOY` build made the hand-back deliberate; `registeredBy` in AWS confirms which pipeline made each revision |
+| Jenkins still held a GitHub token it no longer needed | The token was required while the repository was private; the repository is public now | Removed in three places (job, Jenkins credentials, GitHub); build #55 checked out the code with no credential |
+| Wide terminal screenshots were unreadable on GitHub | GitHub scales images to the README width, and long command lines made them up to 1,685 px wide | A small script cropped four of them to their output lines (for example 1685 → 650 px) after checking each file's md5 |
