@@ -18,8 +18,9 @@ When the frontend reaches the backend, the page shows **SUCCESS** plus a GUID. T
 | Which version is live | the API and the page show the commit SHA; the pipeline fails if it doesn't match | Phase 6 |
 | Cost | everything is destroyed after each session and rebuilt with one command (`scripts/bootstrap.sh`); idle cost ≈ $2.40/month (the stopped Jenkins disk) | Phases 3, 4, 8 |
 | Credentials | no access keys anywhere: IAM roles for Jenkins and ECS, a least-privilege Jenkins policy, HMAC-signed webhooks; full-history security audit before going public | Phases 4, 8 |
+| Keyless second pipeline | GitHub Actions deploys from the `gitops` branch through OIDC (one-hour credentials, no stored keys); a token from any other branch is refused | Phase 9 |
 
-**Stack:** AWS (ECS Fargate, ECR, ALB, VPC, IAM, CloudWatch, Application Auto Scaling, S3) · Terraform · Docker · Jenkins · Node.js + Express · React + Vite + nginx · siege · GitHub
+**Stack:** AWS (ECS Fargate, ECR, ALB, VPC, IAM, CloudWatch, Application Auto Scaling, S3) · Terraform · Docker · Jenkins · Node.js + Express · React + Vite + nginx · siege · GitHub + GitHub Actions (OIDC)
 
 ## Architecture
 
@@ -1166,7 +1167,7 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 |---|---|---|
 | Trigger | Push to `gitops` only (no `pull_request` trigger) | `main` stays with Jenkins; forks and pull requests can never run the workflow |
 | Default deployer | Jenkins on `main`; GitHub Actions only while testing `gitops` | One deployer at a time. If ECS runs a `gitops` commit, the next Jenkins run sees a different live commit and redeploys `main` (the Phase 8 Change check) |
-| AWS access | OIDC role `ecs-fargate-cicd-github-actions-role`, trusted only for `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops` | No access keys stored in GitHub; another branch or repository cannot assume the role |
+| AWS access | OIDC role `ecs-fargate-cicd-github-actions-role`, trusted only for `repo:WJDVS@201044941/aws-ecs-fargate-cicd@1476173717:ref:refs/heads/gitops` (GitHub's immutable subject format, see [The real test](#the-real-test)) | No access keys stored in GitHub; another branch or repository cannot assume the role |
 | OIDC provider | Created by this project's Terraform | An account can hold only one provider per URL; the preflight showed none existed, so nothing else depends on it |
 | Workflow | One self-contained file, `.github/workflows/ecs-fargate-cicd-deploy.yml`, mirroring the Jenkinsfile stages | Easy to compare side by side; the proven Jenkinsfile stays untouched |
 | Tooling | Terraform v1.17.2, AWS provider v6.74.0 (unchanged) | No upgrades in the middle of a phase |
@@ -1183,7 +1184,7 @@ The repository was made public on 2026-12-19, after the audit was rerun on the e
 | `aws_iam_role.github_actions` | `ecs-fargate-cicd-github-actions-role`: its trust policy accepts a token only when both claims match exactly |
 | `aws_iam_role_policy.github_actions_deploy` | What the role may do once assumed: the same least-privilege set as the Jenkins role |
 
-- **Trust policy:** `sts:AssumeRoleWithWebIdentity` with two `StringEquals` conditions: `aud` = `sts.amazonaws.com` (the token was requested for AWS) and `sub` = `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops` (this repository, this branch). Many examples use `StringLike` with `repo:owner/repo:*`, which would let any branch, tag or pull request assume the role.
+- **Trust policy:** `sts:AssumeRoleWithWebIdentity` with two `StringEquals` conditions: `aud` = `sts.amazonaws.com` (the token was requested for AWS) and `sub` = `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops` (this repository, this branch). Many examples use `StringLike` with `repo:owner/repo:*`, which would let any branch, tag or pull request assume the role. **Updated in the real test:** GitHub issues this repository's tokens in the immutable subject format, so the `sub` value is now `repo:WJDVS@201044941/aws-ecs-fargate-cicd@1476173717:ref:refs/heads/gitops`, still matched exactly (see [The real test](#the-real-test)).
 - **Permissions:** push to the two ECR repositories and read their scan results, register task definitions, update and describe the two services, pass only the task execution role to ECS, and read load balancers for the smoke test. Every resource is referenced from the stack (`aws_ecr_repository.app`, `aws_ecs_service.app`, `aws_iam_role.task_execution`), so the file never contains the account ID.
 - **Temporary credentials only:** the role's maximum session is one hour, and nothing is stored in GitHub.
 - **Checked before anything exists:** `terraform validate` passed, and `terraform plan` showed the three new resources on top of the usual 37 (`Plan: 40 to add`).
@@ -1242,7 +1243,7 @@ The first run against real AWS, checked from both sides: a push to `gitops` must
 
 ![Phase 9 – bootstrap: 36 resources including the GitHub OIDC provider and deploy role, smoke test SUCCESS](docs/screenshots/phase-09-github-actions/phase-09-step-4b-bootstrap.png)
 
-**Read back from AWS, not taken from Terraform's word.** The OIDC provider exists for `token.actions.githubusercontent.com` with the audience `sts.amazonaws.com`. The role's trust policy allows only `sts:AssumeRoleWithWebIdentity`, and only when the token's `sub` is exactly `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops`; sessions last at most one hour. The permissions policy has the same six statements as the Jenkins role.
+**Read back from AWS, not taken from Terraform's word.** The OIDC provider exists for `token.actions.githubusercontent.com` with the audience `sts.amazonaws.com`. The role's trust policy allows only `sts:AssumeRoleWithWebIdentity`, and only when the token's `sub` is exactly `repo:WJDVS/aws-ecs-fargate-cicd:ref:refs/heads/gitops` (the old format, changed in the next step); sessions last at most one hour. The permissions policy has the same six statements as the Jenkins role.
 
 ![Phase 9 – the OIDC provider and the deploy role's trust conditions, read back from AWS](docs/screenshots/phase-09-github-actions/phase-09-step-4c-oidc-trust.png)
 
@@ -1298,3 +1299,20 @@ With both fixes in place, the next push to `gitops` deployed end to end. OIDC ga
 **Architecture diagram updated.** The [diagram](docs/architecture/architecture-diagram.png) now shows GitHub Actions as a built pipeline instead of a planned bonus. It runs on pushes to `gitops` only, signs in through OIDC with one-hour credentials and no stored keys, and its arrows are solid like Jenkins'. The key adds the design rule: two pipelines, one deployer at a time, and neither stores AWS keys.
 
 ![Phase 9 – the updated diagram: GitHub Actions built, OIDC, gitops only](docs/screenshots/phase-09-github-actions/phase-09-step-5b-diagram.png)
+
+**Jenkins vs GitHub Actions, measured.** Both pipelines deploy the same app to the same services. These numbers come from this project's own runs:
+
+| | Jenkins | GitHub Actions |
+|---|---|---|
+| Trigger | push to `main` (signed webhook) | push to `gitops` |
+| Where it runs | my EC2 instance (t3.medium), stopped between sessions | a fresh GitHub-hosted runner for every run |
+| AWS identity | EC2 instance role `ecs-fargate-cicd-jenkins-role` | OIDC role `ecs-fargate-cicd-github-actions-role`, credentials for one hour |
+| Stored secrets | the webhook HMAC secret only | `AWS_ACCOUNT_ID` only (an identifier, not a credential) |
+| Idle cost | ≈ $2.40/month (the stopped disk) | $0 (public repository) |
+| Docs-only push | Change check skips the deploy (about 13 seconds) | always builds and deploys |
+| Push to live | about 3½ minutes | 3 min 57 s (first green run) |
+| Who deployed, according to AWS | `registeredBy` = the Jenkins role (revision 43) | `registeredBy` = the GitHub Actions role (revision 42) |
+
+Jenkins stays the default deployer: it has the Change check and is the pipeline the project was built around. GitHub Actions shows the same delivery with no server to maintain and no AWS keys anywhere, which is how I would start a new project today.
+
+![Phase 9 – the Jenkins vs GitHub Actions comparison in the README](docs/screenshots/phase-09-github-actions/phase-09-step-5c-comparison.png)
