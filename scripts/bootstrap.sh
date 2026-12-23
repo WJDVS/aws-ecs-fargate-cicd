@@ -134,7 +134,7 @@ step "5. Terraform plan (image_tag=${GIT_SHA})"
 run_quiet "${TF[@]}" plan -input=false -no-color -var="image_tag=${GIT_SHA}" -out=tfplan
 PLAN_LINE=$(grep -E '^Plan:|^No changes' "$LOG" || true)
 echo "${PLAN_LINE:-no plan summary found}"
-echo "(a fresh stack is: Plan: 33 to add, 0 to change, 0 to destroy.)"
+echo "(a fresh stack is: Plan: 36 to add, 0 to change, 0 to destroy.)"
 
 read -r -p "Apply this plan? Type yes to continue: " ANSWER
 if [ "$ANSWER" != "yes" ]; then

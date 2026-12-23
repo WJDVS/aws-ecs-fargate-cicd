@@ -1288,3 +1288,9 @@ With both fixes in place, the next push to `gitops` deployed end to end. OIDC ga
 **Teardown.** The reviewed destroy plan now covers **40 resources**: the usual 37 plus the OIDC provider, the deploy role and its policy. After the apply, Terraform state, load balancers, Elastic IPs and OIDC providers were all 0, and Jenkins was stopped. The OIDC resources are rebuilt by the next bootstrap. Between sessions nothing runs and nothing can assume the role.
 
 ![Phase 9 – teardown: state, load balancers, Elastic IPs and OIDC providers all 0, Jenkins stopped](docs/screenshots/phase-09-github-actions/phase-09-step-4i-teardown.png)
+
+### Finishing touches
+
+**Bootstrap hint corrected.** Before asking for `yes`, `scripts/bootstrap.sh` prints the plan line a fresh stack should show. That hint still said 33, a number from before the three OIDC resources were added; it now says **36**. A safety check only helps if the expected value it shows is right.
+
+![Phase 9 – the bootstrap plan hint corrected from 33 to 36](docs/screenshots/phase-09-github-actions/phase-09-step-5a-hint-fix.png)
